@@ -1,6 +1,8 @@
 # Design — Agent Loop (`core/agent_loop.py`)
 
-Status: **boilerplate, mock LLM**. No API key, no network, no model call.
+Status: **mock by default; `--live` calls DeepSeek `deepseek-flash`**
+(DeepSeek-V4.1-Flash-1017) over stdlib `urllib`. Live mode is not yet verified
+against the real API in this repository.
 
 ## 1. Goal
 
@@ -14,8 +16,8 @@ flowchart LR
   A[agent_loop] -->|subprocess: analyze| B[caecilia.py]
   B --> L[(ledger.json<br/>completed)]
   A -->|read bounded| E[triage.json<br/>static_audit.json]
-  E --> P[prompt = AGENT.md + SKILL.md + envelopes]
-  P --> M[call_llm — mock]
+  E --> P[prompt = AGENT.md + SKILL.md + envelopes + file + evidence]
+  P --> M[mock_llm / live_llm]
   M --> X[strict XML parse]
   X -->|temp files| S1[submit-improve]
   S1 --> S2[submit-test]
@@ -29,8 +31,9 @@ flowchart LR
 | 1 | Analyze | `subprocess.run([python, caecilia.py, analyze, <target>, --target-id, <id>])` | exit ≠ 0 (blocked, partial, interrupted) |
 | 2 | Find run | diff run ids in `ledger.json` before/after; exactly one new run | 0 or >1 new runs (concurrent writer) |
 | 3 | Read envelopes | `<run>/*/reports/{triage,static_audit}.json`, `contained()` + `read_json` 1 MiB cap | no `static_audit.json`, symlink, oversize |
-| 4 | Build prompt | contract files + format spec + envelopes in `<untrusted_envelope>`, then one `<evidence context="<evidence_ref>">` per unique `static_audit` finding ref (max 50) via `core.workflow.evidence` pinned to this run | prompt > 2 MiB; unreadable ref becomes `[evidence unavailable: …]` |
-| 5 | Call LLM | `call_llm(prompt: str) -> str`; mock today | — |
+| 4a | Attach source | every text file under the audited root (run-local `audit-input/` for a file target, else `input/`/dir) with ≤500 lines and ≤256 KiB, max 20 files / 1 MiB total, as `<file path="…">` | binary, oversized or over budget files are skipped and counted |
+| 4b | Evidence | per unique `static_audit` ref `reports/static_audit.raw#<file>:<line>` ±10 numbered lines from that source; otherwise fall back to `core.workflow.evidence` (report context) pinned to this run, max 50 | prompt > 2 MiB; unreadable ref becomes `[evidence unavailable: …]` |
+| 5 | Call LLM | `mock_llm` (default) or `live_llm` (`--live`), both `str -> str` | live: missing key, HTTP error, timeout 600 s, unexpected body |
 | 5b | Archive raw | reply written to `<run>/<id>/reports/submissions/llm-<uuid>/llm_raw.txt` **before** parsing, `open("xb")`, never overwritten | parse failure message names the file |
 | 6 | Parse | strict four-tag grammar, §3 | any grammar violation; **nothing is submitted** |
 | 7 | Submit | write to a temp dir (`open("x")`), `submit-improve`, then `submit-test` | CLI gate/size/duplicate rejection |
@@ -77,30 +80,46 @@ Rejection is all-or-nothing: an invalid response leaves the run at
 - **Envelopes are untrusted.** Finding snippets and file names come from the
   target. In the prompt, `<` is escaped as `\u003c` (still valid JSON), so target
   text can't close the `<untrusted_envelope>` wrapper or forge tags.
-  Evidence text is HTML-escaped (`<` → `&lt;`), so `</evidence>` or `<poc>` inside
-  a target file is inert; the format spec tells the model about the escaping.
-- **What leaves the machine.** Only the contract files and 10-field envelopes,
-  whose secrets are already redacted. Raw evidence (`*.raw`, `strings.txt`,
-  inputs) stays out of the prompt. Before a real provider is wired in, decide
-  whether envelopes may go to that provider at all.
+- **Source stays verbatim.** `<file>` and `<evidence>` keep code byte-for-byte
+  (`#include <stdio.h>`, `a<b`) so a patch can quote it. Only reserved structure
+  tags (`analysis`, `patch`, `poc`, `verdict`, `evidence`, `file`,
+  `untrusted_envelope`) become `&lt;name`, so target text can't close a wrapper or
+  forge a reply block. Non-printable characters are shown as `\xNN` escapes.
+- **What leaves the machine (`--live`).** Owner-authorized (PRD: own code only):
+  contract files, envelopes and **unredacted source**, including hardcoded secrets
+  such as target-01's dummy password, go to `api.deepseek.com`. Raw reports and
+  binaries stay local. The key is read from `CAECILIA_API_KEY` and sent only as the
+  `Authorization` header; it is never logged or archived. Do not use `--live` on
+  third-party or customer code without that owner's consent.
+- **Live replies.** `finish_reason` other than `stop` (e.g. `length`) is appended
+  to the archived reply, so the strict parser rejects it visibly.
 
 ## 5. Known gaps (deliberate)
 
 | Gap | Effect | Upgrade path |
 |---|---|---|
-| Evidence is report context, not source | `get-evidence` reads only `reports/`; `#vuln_app.c:5` yields ±5 lines of the redacted raw report (header + hit row), not the source around line 5 | Excerpt from the run-local `audit-input/` copy, after deciding whether unredacted source may leave the machine |
-| Evidence only for lexical hits | Bugs without a rule hit (target-01 `strcpy`) get no excerpt | Add rules, or per-file excerpts from triage |
+| Large sources not attached | Files >500 lines get only ±10-line evidence around lexical hits; logic bugs there stay invisible | Chunk by function, or raise limits per engagement |
+| Directory targets read live `input/` | Source in the prompt may differ from what was audited if `input/` changes mid-run | Copy directory input into the run like file input |
 | Single attempt, no retry | One bad response ends the run at `completed` | Retry loop on `ValueError` from the parser, same run id |
 | Raw reply outside the ledger | `llm_raw.txt` is a file, not hashed/recorded in `ledger.json` | Add a `response` role to `submit-improve` if audit needs it |
-| Mock only | No real model behaviour tested | Replace `call_llm`; keep the `str -> str` contract |
+| One provider, hardcoded | Model/URL are constants | Env override when a second provider is actually needed |
+| No retry/backoff on HTTP 429/5xx | Transient API errors fail the run (run stays `completed`) | Bounded retry in `live_llm` |
 | One analysis for all findings | Multi-finding targets share one patch | One prompt per finding once the context is per-finding |
 
 ## 6. Usage
 
 ```bash
-python3 -m core.agent_loop <target> [--workspace rea-workspace] [--target-id ID]
+python3 core/agent_loop.py <target> [--workspace rea-workspace] [--target-id ID] [--live]
 ```
 
-Run as a module from the repo root. A dry run with the mock writes a real
-ledger entry (`test_complete`, MOCK content), so use a scratch `--workspace` to
-keep engagement ledgers clean.
+`<target>` is a file, a directory, or a bare engagement id under
+`rea-workspace/` (e.g. `target-01-c-overflow`, which uses its `input/`).
+
+| Mode | LLM | Network | Requires |
+|---|---|---|---|
+| default | `mock_llm`: fixed MOCK reply, verdict `confirmed` | none | — |
+| `--live` | `live_llm`: `POST https://api.deepseek.com/chat/completions`, model `deepseek-flash`, single user message, `max_tokens` 65536, non-streaming | yes | `CAECILIA_API_KEY` set; checked before any run is created |
+
+Both modes write a real ledger entry and `llm_raw.txt`. Use a scratch
+`--workspace` for dry runs to keep engagement ledgers clean. A live verdict is
+still a `submitter_assertion`: the model did not run the PoC.
