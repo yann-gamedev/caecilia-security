@@ -30,6 +30,7 @@ from pathlib import Path
 
 from tools.base import Artifacts, Envelope, EnvelopeError, Finding, normalize_target_id
 from core.workflow import RunLedger, contained, evidence
+from core.report import generate as generate_report
 
 ROOT = Path(__file__).resolve().parent
 TOOLS_DIR = ROOT / "tools"
@@ -248,7 +249,9 @@ def analyze(path: Path, *, workspace: Path, target_id: str | None,
         print(f"Ledger: {ledger.path}")
         ledger.start("dissect")
         for artifact, artifact_id in zip(artifacts, triage_ids):
-            results.append(_run_tool("triage", artifact, run_workspace, artifact_id, timeout))
+            result = _run_tool("triage", artifact, run_workspace, artifact_id, timeout)
+            result["artifact_name"] = artifact.name
+            results.append(result)
         if ledger.finish("dissect", results, capped=artifacts_capped):
             ledger.start("analyze")
             audit_target = resolved_target
@@ -305,6 +308,10 @@ def main(argv: list[str] | None = None) -> int:
     evidence_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     evidence_parser.add_argument("--run", help="Run id; defaults to latest, legacy reports if no ledger")
     evidence_parser.add_argument("--artifact", help="Recorded artifact target id for multi-artifact triage")
+    report_parser = subparsers.add_parser("generate-report", help="Write a consolidated Markdown report; no execution")
+    report_parser.add_argument("target_id")
+    report_parser.add_argument("--run", required=True)
+    report_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     for command in ("submit-improve", "submit-test"):
         submit_parser = subparsers.add_parser(command, help="Archive agent-authored phase results; no execution")
         submit_parser.add_argument("target_id")
@@ -318,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
             submit_parser.add_argument("--verdict", choices=("confirmed", "disproved"), required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "generate-report":
+            print(generate_report(Path(args.workspace), args.target_id, args.run))
+            return 0
         if args.command.startswith("submit-"):
             if not args.target_id or normalize_target_id(args.target_id) != args.target_id:
                 raise ValueError("invalid target-id")

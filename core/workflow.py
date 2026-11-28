@@ -191,6 +191,7 @@ class RunLedger:
             "status": r["envelope"]["status"] if r["envelope"] else "error",
             "target_id": r["envelope"]["target_id"] if r["envelope"] else None,
             "error": r["error"],
+            **({"artifact_name": r["artifact_name"]} if "artifact_name" in r else {}),
         } for r in results])
         if not ok:
             self.run["phases"][-1]["reason"] = (

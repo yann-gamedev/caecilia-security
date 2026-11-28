@@ -106,6 +106,16 @@ Tidak ada `docker run` otomatis, perubahan ledger/verdict, atau eksekusi PoC/pat
 Build dan enforcement runtime Docker/Podman **belum diuji**; M5 belum complete.
 Rencana validasi patch dan gate kontrol benign ada di dokumen desain.
 
+### M6 — Completed (Markdown): Report renderer (`core/report.py`)
+
+`python caecilia.py generate-report <target-id> --run <run-id>` menyusun ringkasan
+Markdown dari ledger dan envelope run terpilih, plus AI analysis yang hash-nya
+terverifikasi. Minimal Dissect/Analyze selesai; Improve/Test opsional dan ditandai
+absen bila belum disubmit. Output `final_report_<run-id>.md` eksklusif (tidak
+menimpa histori). Verdict LLM tetap klaim; status verifikasi `needs_validation`.
+Tidak mengeksekusi PoC/patch atau membaca konfigurasi API. PDF ditunda.
+Desain, batas trust dan semantik verdict: [DESIGN-RENDERER.md](DESIGN-RENDERER.md).
+
 ## 4. Syarat penerimaan setiap wrapper
 
 1. Turunkan dari `BaseSecurityTool`; sepuluh field envelope dan lima field
