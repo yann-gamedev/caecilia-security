@@ -524,7 +524,7 @@ Each command must emit exactly one envelope and leave its reports under `rea-wor
 
 ## License
 
-No license has been declared yet. Add a `LICENSE` file before distributing or accepting external contributions.
+Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Christian.
 
 ---
 
