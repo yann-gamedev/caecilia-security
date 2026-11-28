@@ -109,10 +109,10 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 | Phase 1 network surface (`tools/nmap_wrapper.py`) | **Working** | Dry run by default, scope-gated execution, XML normalization |
 | Phase 2 source audit (`tools/static_audit.py`) | **Working** | 8 secret/config rules, lexical source/sink/control graph, conditional remediation hints |
 | Phase 4 verification (`tools/exploit_test.py`) | **Working** | 3 read-only checks, scope-gated, dry run by default |
-| Orchestrator CLI (`caecilia.py`) | **Working (partial)** | Runs Phase 1 + Phase 2 as child processes and renders one snapshot; no phase state machine, no `get_evidence(ref)` |
+| Orchestrator CLI (`caecilia.py`) | **Working** | Phase 1 + 2 snapshot, gated state ledger, run-isolated reports and bounded `get-evidence` |
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
 | Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
-| Orchestrator state machine (`core/`) | **Planned** | Trigger policy, gate enforcement and evidence retrieval across all four phases |
+| Orchestrator state machine (`core/`) | **Working** | Dissect gates Analyze; Improve/Test remain manual, not automatically authorized |
 | Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
 
 All Python adapters are stdlib-only. External tools are optional and detected at runtime.
@@ -293,12 +293,62 @@ on the target, then merges both ten-field envelopes into one
 finding the envelopes carried, deduplicated next steps and the report pointers.
 Exit `0` only when every phase returned `status: ok`.
 
-It is an orchestrator, not an analyzer. It adds no findings, parses no raw
-reports, and stays stdlib-only (the snapshot is fixed-width text, not `rich`, to
-keep the zero-dependency contract). Targets are file or directory; a directory
-is fingerprinted one level deep, capped at 10 artifacts, and multiple artifacts
-get report ids suffixed with the full file name (`app.c` and `app.exe` stay
-distinct) so their reports do not overwrite each other. `--workspace`, `--target-id` and `--timeout` are passed through.
+It adds no findings and stays stdlib-only. `analyze` reads envelopes only;
+`get-evidence` reads an explicitly selected, bounded report block:
+
+```bash
+python3 caecilia.py get-evidence target-02-web-idor 'reports/static_audit.raw#server.js:6'
+python3 caecilia.py get-evidence target-02-web-idor 'reports/security_graph.json#/nodes/0'
+```
+
+### State Ledger and evidence history
+
+Each `analyze` creates an exclusive run workspace, never overwriting existing
+reports (including legacy `reports/`):
+
+```text
+rea-workspace/<target-id>/
+  ledger.json
+  runs/<UTC-timestamp>-<random-id>/
+    <target-id>/reports/...
+    a1-<target-prefix>-<filename>/reports/...  # multiple-artifact triage
+```
+
+All envelope pointers stay valid relative to their target **inside that run**.
+The snapshot prints that run workspace. Ledger writes are atomic; an exclusive
+`.analyze.lock` rejects concurrent writers for the same target. Corrupt ledgers
+are refused, not reset. Ledger budget is separate (16 MiB with 64 KiB reserved
+before accepting another run); at capacity, keep the workspace and start a new
+workspace rather than deleting history. After a killed process, inspect the last run and ensure
+no analyzer is active before manually removing a stale lock. Interrupted runs
+and reports are retained; no cleanup or automatic retry deletes evidence.
+
+State machine: `pending → dissect_running → dissect_ok → analyze_running →
+completed`. A nonzero exit, invalid envelope, `partial` status, incomplete
+prefix scan (`bytes_scanned < size_bytes`) or 10-artifact cap blocks progression
+(`blocked`). Exceptions mark `interrupted`. Improve/Test
+remain explicit human-authorized phases, never automatic. File input audits only
+that file via a run-local copy. An engagement directory uses its `input/`;
+other directories are fingerprinted one level deep and audited recursively.
+
+`get-evidence` defaults to the latest run; `--run <run_id>` selects history.
+For multi-artifact triage, pass `--artifact <recorded-target-id>` from the
+snapshot/ledger (for example `a1-target-prefix-app.c`). IDs not recorded in that
+run are rejected.
+Without a ledger it reads legacy `reports/` directly. `#server.js:6` matches an
+exact source locator in the redacted raw audit, **not** physical report line 6;
+`#L6` selects physical report line 6. Text output includes at most +/-5 nearby
+lines. JSON supports array index `#0` or JSON Pointer `#/nodes/0` (including
+`~0`/`~1` escaping). Legacy dot selectors such as
+`#metrics.entropy_bits_per_byte` remain supported. A selector is mandatory;
+absent/ambiguous locators fail.
+No fallback from a failed latest run to older evidence.
+
+Only target-contained `reports/` paths are allowed; traversal, symlinks and
+junctions are rejected. Budgets: 8 MiB text scan, 1 MiB JSON read, 16 KiB output;
+oversized selections fail instead of silently truncating. These are best-effort
+checks for a stable local tree, not a race-safe OS sandbox. Raw evidence can
+contain secrets/PII; request only authorized blocks and redact before sharing.
 
 ### 9. Load the agent contract
 
@@ -419,11 +469,18 @@ python3 caecilia.py analyze <file-or-directory> [--workspace rea-workspace] \
   [--target-id ID] [--timeout 300]
 ```
 
-- Runs `tools/triage.py` per artifact and `tools/static_audit.py` per target as child processes, then reads the envelope each one prints on stdout. Stdout is decoded from its first `{`; stderr stays diagnostic.
-- Validates the 10-field contract per envelope and reports a field mismatch instead of guessing. A tool that emits no envelope becomes an `ERROR` line, not a silent zero.
-- Renders status/exit per phase, a curated metric slice (at most six keys, remainder counted), every finding, deduplicated next steps and workspace-relative report pointers.
-- Exit `0` only when every phase reports `ok`; `1` for `partial`/`ERROR`; `2` for a missing target or an empty directory. It never executes the target, adds findings or re-parses raw reports.
-- Directory targets are fingerprinted one level deep, capped at 10 artifacts. Multiple artifacts get `<target-id>--<stem>` triage ids so reports do not overwrite. No `rich` dependency: the snapshot is fixed-width text.
+- Validates exactly one JSON envelope using the shared dataclass contract. Malformed output, identity mismatch or nonzero child exit cannot open the next phase gate.
+- Creates a new run workspace and atomically records phase timestamps/statuses in `ledger.json`. Dissect must finish completely before Analyze starts.
+- Renders summaries and report pointers; it never executes target code or adds findings. Multiple artifacts get indexed, normalized IDs to prevent collisions even after truncation.
+- Exit `0` for a completed run, `1` for incomplete/blocked phases, `2` for invocation, ledger or evidence lookup errors. No dependency beyond stdlib.
+
+```bash
+python3 caecilia.py get-evidence <target-id> 'reports/static_audit.raw#server.js:6' \
+  [--workspace rea-workspace] [--run RUN_ID]
+```
+
+See [State Ledger and evidence history](#state-ledger-and-evidence-history) for
+selectors, budgets, path containment and run layout.
 
 ### `tools/triage.py` — Dissect
 
@@ -549,7 +606,7 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 | M1 | Unified envelope, shared scope gate, four working adapters | Complete |
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
 | M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
-| M4 | Orchestrator (`core/`): phase state machine, `get_evidence(ref)` | In progress: `caecilia.py analyze` runs Phase 1 + 2 and merges envelopes; state machine and `get_evidence(ref)` outstanding |
+| M4 | Orchestrator (`core/`): phase state machine, evidence drill-down, preserved run history | Completed — Dissect/Analyze gates and bounded `get-evidence`; Improve/Test remain manual |
 | M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Planned |
 | M7 | CI gate: hardening checks and secret scanning on every commit | Planned |

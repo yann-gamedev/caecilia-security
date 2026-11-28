@@ -70,15 +70,30 @@ tidak pintar:
 | Menjalankan `tools/triage.py` + `tools/static_audit.py` sebagai child process | **Selesai** | `caecilia.py`; exit code dan envelope dibaca per tool |
 | Validasi kontrak envelope 10 field | **Selesai** | field mismatch dilaporkan sebagai `ERROR`, bukan ditebak |
 | Snapshot konsol gabungan (status, metrics, findings, next steps, pointers) | **Selesai** | fixed-width text; `rich` sengaja tidak dipakai agar kontrak stdlib-only tetap |
-| Target direktori satu level, cap 10 artefak, id unik per artefak | **Selesai** | `target-01-c-overflow-vuln_app.c` vs `-vuln_app.exe`: nama file penuh, bukan stem, setelah bug tabrakan ditemukan saat dry-run |
-| Phase state machine + gate antar-fase | **Belum** | `caecilia.py` tidak memaksa urutan gate; ini milik `core/` |
-| `get_evidence(ref)` untuk menarik bukti dari `reports/` | **Belum** | pointer hanya dicetak, tidak dibaca |
+| Target direktori satu level, cap 10 artefak, id unik per artefak | **Selesai** | ID berindeks sebelum nama: aman dari tabrakan normalisasi, nama dasar sama, dan truncation |
+| Phase state machine + gate antar-fase | **Completed** | `core/workflow.py`: pending → Dissect → Analyze → completed; incomplete/cap/error memblokir Analyze |
+| `get-evidence <target-id> <ref>` | **Completed** | Locator raw, baris +/-5, JSON index/Pointer; batas baca/output dan containment path |
+| State Ledger dan riwayat audit | **Completed** | `ledger.json` atomik, lock eksklusif, workspace unik per run; laporan lama tidak ditimpa |
 | Fase 3 (Improve) dan Phase 4 (Test) dalam satu alur | **Belum** | masih tool manual per-fase |
 | Mode PCAP/timeline/mobile-bundle | **Belum** | tetap rencana, lihat tabel di atas |
 
-Batas yang berlaku: orchestrator tidak menambah temuan, tidak membaca raw report,
-dan tidak menjalankan target. Kegagalan satu tool menghasilkan `Snapshot: partial`
-dengan exit 1, bukan ringkasan "sukses" yang menyembunyikan error.
+**M4 — Completed** untuk state machine Dissect/Analyze, evidence drill-down,
+dan ledger riwayat. Improve/Test tetap manual; status ini bukan klaim eksekusi
+empat fase otomatis atau sandbox OS.
+
+`analyze` tidak membaca raw report atau menjalankan target. `get-evidence`
+hanya membaca blok raw yang dipilih: maksimum scan teks 8 MiB, JSON 1 MiB,
+output 16 KiB. Path traversal, symlink/junction, selector hilang/ambigu ditolak.
+Default latest run; `--run` memilih histori; tanpa ledger membaca laporan legacy.
+
+Tiap run menulis `runs/<run-id>/<artifact-id>/reports/`; pointer envelope tetap
+relatif ke target dalam workspace run. Laporan legacy tidak disentuh. Ledger
+mencatat timestamp, fase, status, exit code dan state; lock menolak writer
+bersamaan. Ledger rusak tidak di-reset, run interrupted tidak dihapus. Batas ledger 16 MiB
+terpisah dari JSON evidence; kapasitas penuh menolak run baru tanpa menghapus
+histori. Prefix scan tak lengkap memblokir gate. `--artifact` memilih ID triage
+majemuk dalam run yang sama; selector JSON lama bertitik tetap didukung. Detail
+pemulihan stale lock dan batas containment: README, State Ledger.
 
 ## 4. Syarat penerimaan setiap wrapper
 

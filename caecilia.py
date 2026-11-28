@@ -5,8 +5,8 @@ Runs the standalone phase tools as child processes, reads the JSON envelope each
 one prints on stdout, and renders one human-readable "Security Posture Snapshot".
 
 Design notes:
-- The wrappers stay the source of truth. This CLI never re-implements analysis,
-  never parses raw reports, and never adds findings of its own.
+- The wrappers stay the source of truth. Analyze reads envelopes only; explicit
+  get-evidence reads a bounded report selection. No findings are added.
 - Stdlib only. The repository keeps a zero-dependency contract, so the snapshot
   renderer is plain fixed-width text instead of an optional rich dependency.
 - Non-destructive: the tools run exactly as they would from a shell, with the
@@ -22,9 +22,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from tools.base import Artifacts, Envelope, EnvelopeError, Finding, normalize_target_id
+from core.workflow import RunLedger, contained, evidence
 
 ROOT = Path(__file__).resolve().parent
 TOOLS_DIR = ROOT / "tools"
@@ -49,9 +54,6 @@ METRIC_ORDER = (
     "graph_nodes", "graph_edges", "pe_class", "pe_machine",
 )
 
-PHASE_TOOLS = (("triage", "Phase 1"), ("static_audit", "Phase 2"))
-
-
 # -- invocation -------------------------------------------------------------
 
 
@@ -75,21 +77,18 @@ def _run_tool(tool: str, target: Path, workspace: Path, target_id: str,
         return outcome
 
     outcome["exit_code"] = result.returncode
-    # The wrapper contract: exactly one envelope object on stdout, diagnostics on
-    # stderr. decode from the first brace so any preamble cannot hide it.
-    text = result.stdout.strip()
-    start = text.find("{")
-    if start < 0:
-        tail = (result.stderr or "").strip().splitlines()[-1:] or ["no stderr"]
-        outcome["error"] = f"no envelope on stdout (exit {result.returncode}): {tail[0]}"
-        return outcome
     try:
-        envelope, _end = json.JSONDecoder().raw_decode(text[start:])
-    except json.JSONDecodeError as exc:
-        outcome["error"] = f"envelope is not JSON: {exc}"
-        return outcome
-    if not isinstance(envelope, dict) or set(envelope) != ENVELOPE_FIELDS:
-        outcome["error"] = f"envelope fields do not match the 10-field contract: {sorted(envelope)}"
+        envelope = json.loads(result.stdout)
+        if not isinstance(envelope, dict) or set(envelope) != ENVELOPE_FIELDS:
+            raise ValueError("envelope fields do not match the 10-field contract")
+        validated = Envelope(**{
+            **envelope, "artifacts": Artifacts(**envelope["artifacts"]),
+            "findings": [Finding(**item) for item in envelope["findings"]],
+        })
+        if validated.tool != tool or validated.target_id != target_id:
+            raise ValueError("envelope identity mismatch")
+    except (ValueError, TypeError, KeyError, EnvelopeError) as exc:
+        outcome["error"] = f"invalid envelope: {exc}"
         return outcome
     outcome["envelope"] = envelope
     return outcome
@@ -122,17 +121,10 @@ def _artifact_ids(target_id: str, artifacts: list[Path]) -> list[str]:
     envelope. The full file name is used instead, then made unique.
     Separators are single dashes because the wrappers normalize ids as slugs.
     """
-    ids: list[str] = []
-    used: set[str] = set()
-    for index, item in enumerate(artifacts, start=1):
-        candidate = f"{target_id}-{item.name}"
-        counter = 2
-        while candidate in used:
-            candidate = f"{target_id}-{counter}-{item.name}"
-            counter += 1
-        used.add(candidate)
-        ids.append(candidate)
-    return ids
+    # Index first: normalization/truncation and case-insensitive filesystems
+    # cannot collapse distinct artifact ids even for hostile or very long names.
+    return [normalize_target_id(f"a{index}-{target_id[:20]}-{item.name}")
+            for index, item in enumerate(artifacts, start=1)]
 
 
 # -- rendering --------------------------------------------------------------
@@ -172,7 +164,7 @@ def render_snapshot(target: Path, workspace: Path, target_id: str,
                  + ("  [capped]" if artifacts_capped else ""))
     lines.append("")
 
-    all_ok = True
+    all_ok = not artifacts_capped
     findings: list[object] = []
     pointers: list[str] = []
     suggestions: list[str] = []
@@ -184,7 +176,10 @@ def render_snapshot(target: Path, workspace: Path, target_id: str,
             lines.append(f"{label:<12} ERROR  {result['error']}")
             continue
         status = str(envelope["status"])
-        all_ok = all_ok and status == "ok"
+        metrics = envelope["metrics"]
+        prefix_incomplete = (result["tool"] == "triage"
+                             and metrics.get("bytes_scanned", 0) < metrics.get("size_bytes", 0))
+        all_ok = all_ok and status == "ok" and result["exit_code"] == 0 and not prefix_incomplete
         lines.append(f"{label:<12} {status:<8} exit={result['exit_code']}"
                      f"  phase={envelope['phase']}  target={envelope['target_id']}")
         lines.append(f"  summary: {envelope['summary']}")
@@ -230,32 +225,50 @@ def render_snapshot(target: Path, workspace: Path, target_id: str,
 def analyze(path: Path, *, workspace: Path, target_id: str | None,
             timeout: float) -> int:
     if not path.exists():
-        print(f"caecilia: not found: {path}", file=sys.stderr)
-        return 2
-    workspace = workspace.resolve()
+        raise ValueError(f"not found: {path}")
+    if path.is_symlink() or not (path.is_file() or path.is_dir()):
+        raise ValueError("target must be a regular file or directory, not a symlink")
     resolved_target = path.resolve()
+    # An engagement folder means its input/, not its ledger, runs and reports.
+    if resolved_target.is_dir() and (resolved_target / "input").is_dir():
+        resolved_target = contained(resolved_target, "input")
     target_id = target_id or _default_target_id(resolved_target)
-
+    if not target_id or normalize_target_id(target_id) != target_id:
+        raise ValueError("target-id must be a normalized slug of at most 64 characters")
     artifacts, artifacts_capped = _artifacts_for(resolved_target)
     if not artifacts:
-        print(f"caecilia: no regular files to fingerprint under {resolved_target}",
-              file=sys.stderr)
-        return 2
-
-    # One artifact keeps the shared target id; several get their own id so their
-    # reports do not overwrite each other.
+        raise ValueError(f"no regular files to fingerprint under {resolved_target}")
+    if resolved_target.is_dir() and contained(workspace, target_id).resolve().is_relative_to(resolved_target):
+        raise ValueError("output workspace lies inside scan target; select input/ or another workspace")
     triage_ids = [target_id] if len(artifacts) == 1 else _artifact_ids(target_id, artifacts)
-    results: list[dict[str, object]] = []
-    for artifact, artifact_id in zip(artifacts, triage_ids):
-        results.append(_run_tool("triage", artifact, workspace, artifact_id, timeout))
-    results.append(_run_tool("static_audit", resolved_target, workspace, target_id,
-                             timeout))
-
-    for line in render_snapshot(resolved_target, workspace, target_id, artifacts,
-                                artifacts_capped, results):
-        print(line)
-    return 0 if all(result["envelope"] is not None
-                    and result["envelope"]["status"] == "ok" for result in results) else 1
+    results = []
+    with RunLedger(workspace, target_id) as ledger:
+        run_workspace = ledger.workspace
+        print(f"Run: {ledger.run['run_id']}")
+        print(f"Ledger: {ledger.path}")
+        ledger.start("dissect")
+        for artifact, artifact_id in zip(artifacts, triage_ids):
+            results.append(_run_tool("triage", artifact, run_workspace, artifact_id, timeout))
+        if ledger.finish("dissect", results, capped=artifacts_capped):
+            ledger.start("analyze")
+            audit_target = resolved_target
+            if resolved_target.is_file():
+                # Audit only the requested file, never unrelated sibling files.
+                audit_target = contained(run_workspace, "audit-input")
+                audit_target.mkdir()
+                shutil.copyfile(resolved_target, audit_target / resolved_target.name)
+            audit = _run_tool("static_audit", audit_target, run_workspace, target_id, timeout)
+            results.append(audit)
+            ledger.finish("analyze", [audit])
+        else:
+            ledger.run["phases"].append({"phase": "analyze", "status": "blocked",
+                                         "reason": "Dissect gate incomplete"})
+            print("Analyze: blocked (Dissect gate incomplete)")
+        for line in render_snapshot(resolved_target, run_workspace, target_id, artifacts,
+                                    artifacts_capped, results):
+            print(line)
+        print(f"State: {ledger.run['state']}")
+        return 0 if ledger.run["state"] == "completed" else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -286,12 +299,27 @@ def main(argv: list[str] | None = None) -> int:
         "--timeout", type=float, default=DEFAULT_TIMEOUT,
         help=f"Per-tool timeout in seconds (default: {DEFAULT_TIMEOUT:g})",
     )
+    evidence_parser = subparsers.add_parser("get-evidence", help="Read a bounded report selection")
+    evidence_parser.add_argument("target_id")
+    evidence_parser.add_argument("evidence_ref", help="reports/file#L6, #server.js:6, #0 or #/items/0")
+    evidence_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    evidence_parser.add_argument("--run", help="Run id; defaults to latest, legacy reports if no ledger")
+    evidence_parser.add_argument("--artifact", help="Recorded artifact target id for multi-artifact triage")
     args = parser.parse_args(argv)
-
-    if args.timeout <= 0:
-        parser.error("--timeout must be positive")
-    return analyze(Path(args.target), workspace=Path(args.workspace),
-                   target_id=args.target_id, timeout=args.timeout)
+    try:
+        if args.command == "get-evidence":
+            if not args.target_id or normalize_target_id(args.target_id) != args.target_id:
+                raise ValueError("invalid target-id")
+            print(evidence(Path(args.workspace), args.target_id, args.evidence_ref,
+                           args.run, args.artifact))
+            return 0
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            parser.error("--timeout must be finite and positive")
+        return analyze(Path(args.target), workspace=Path(args.workspace),
+                       target_id=args.target_id, timeout=args.timeout)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        print(f"caecilia: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

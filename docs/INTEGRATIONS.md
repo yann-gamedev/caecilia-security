@@ -107,4 +107,6 @@ read-only behavior, dependency discovery, time/output limits and the same
 - Run `python3 -m unittest discover -s tools -p "test_*.py"` for parser and graph
   regression checks. Fixtures are generated locally, not downloaded executables.
 - No claim of complete code coverage, real taint analysis, signature verification,
-  provider installation, automatic orchestration or OS sandbox enforcement.
+  provider installation or OS sandbox enforcement. Local Dissect/Analyze orchestration,
+  run ledgers and bounded drill-down now ship in `caecilia.py`/`core/`; this is not
+  adoption of upstream autonomous exploitation pipelines.
