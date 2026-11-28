@@ -14,7 +14,7 @@
 
 ---
 
-`caecilia-security` is not another scanner, and it is not a chat prompt that guesses at vulnerabilities. It is a repository-shaped agent runtime: a strict operating contract, a four-phase workflow with hard evidence gates, an isolated reverse-engineering sandbox, and a small set of deterministic adapters that return machine-parseable JSON.
+`caecilia-security` is not another scanner, and it is not a chat prompt that guesses at vulnerabilities. It is a repository-shaped agent runtime: a strict operating contract, a four-phase workflow with hard evidence gates, a data-only reverse-engineering workspace, and a small set of deterministic adapters that return machine-parseable JSON.
 
 The agent cannot report a vulnerability it has not dissected, cannot cite an offset it has not read, and cannot mark a fix verified without a command whose output shows the change.
 
@@ -105,12 +105,12 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 |-----------|--------|-------|
 | Envelope contract (`tools/base.py`) | **Stable** | Ten fields, dataclass validation, context budgets, truncation disclosure |
 | Shared scope gate (`tools/scope.py`) | **Stable** | Host, wildcard, CIDR, URL-prefix, and path-prefix matching |
-| Phase 1 artifact triage (`tools/triage.py`) | **Working** | Identity, entropy, 11 string categories, readelf/checksec metadata |
+| Phase 1 artifact triage (`tools/triage.py`) | **Working** | Identity/strings, ELF metadata, passive PE/CLI and classic ZIP/package inventory |
 | Phase 1 network surface (`tools/nmap_wrapper.py`) | **Working** | Dry run by default, scope-gated execution, XML normalization |
-| Phase 2 secret sweep (`tools/static_audit.py`) | **Working** | 8 rules, redaction at write time, per-rule caps |
+| Phase 2 source audit (`tools/static_audit.py`) | **Working** | 8 secret/config rules, lexical source/sink/control graph, conditional remediation hints |
 | Phase 4 verification (`tools/exploit_test.py`) | **Working** | 3 read-only checks, scope-gated, dry run by default |
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
-| Web probes | **Planned** | httpx, nuclei |
+| Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
 | Orchestrator (`core/`) | **Planned** | Phase state machine and evidence retrieval |
 | Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
 
@@ -127,7 +127,9 @@ caecilia-security/
 │   └── SKILL.md                  # caecilia-sec-workflow: 4 phases with gates
 ├── docs/
 │   ├── PRD.md                    # goals, artifact scope, success metrics
-│   └── DESIGN.md                 # filesystem contract, envelope, trust boundaries
+│   ├── DESIGN.md                 # filesystem contract, envelope, trust boundaries
+│   ├── INTEGRATIONS.md           # pinned sources, licenses, adopted/excluded methods
+│   └── ROADMAP.md                # passive wrapper priorities and catalog provenance
 ├── tools/
 │   ├── base.py                   # envelope dataclasses + tool lifecycle
 │   ├── scope.py                  # shared authorization gate
@@ -137,7 +139,7 @@ caecilia-security/
 │   ├── exploit_test.py           # Test: scoped, non-destructive verification
 │   └── fixtures/
 │       └── make_dummy_elf.py     # deterministic ELF fixture for smoke tests
-├── rea-workspace/                # isolated sandbox (contents git-ignored)
+├── rea-workspace/                # data-only workspace (contents git-ignored)
 │   └── .gitignore
 ├── .gitignore
 └── README.md
@@ -151,9 +153,11 @@ rea-workspace/<target-id>/
 ├── reports/
 │   ├── triage.json               # envelope (the model-facing report)
 │   ├── strings.txt               # full string dump (the raw stream)
-│   ├── metadata.txt              # readelf/checksec output + derived values
+│   ├── metadata.txt              # ELF text or PE/ZIP JSON inventory + limits
 │   ├── static_audit.json         # envelope
 │   ├── static_audit.raw          # redacted candidate list
+│   ├── security_graph.json       # lexical nodes; co-occurrence is not taint
+│   ├── static_audit_remediation.json # conditional review/test guidance
 │   ├── extracted/                # apktool / jadx / objdump / source-map output
 │   └── patches/                  # unified diffs and regression tests
 └── poc/                          # PoC scripts and their evidence
@@ -213,7 +217,7 @@ python3 tools/fixtures/make_dummy_elf.py
 python3 tools/triage.py rea-workspace/crackme-01/input/crackme
 ```
 
-You should see one envelope on stdout and two reports on disk:
+With readelf available, expect one envelope on stdout and three reports on disk:
 
 ```text
 rea-workspace/crackme-01/reports/triage.json
@@ -260,7 +264,17 @@ python3 tools/exploit_test.py --scope scope/authorized.txt \
 
 `7f454c46` is the ELF magic. The check passes, exits `0`, and writes `reports/exploit_test.json`. Change `--expect` and it fails with exit `1` and `status: partial` — a failed verification is a result, not a tool error.
 
-### 7. Load the agent contract
+### 7. Run regression checks
+
+```bash
+python3 -B -m unittest discover -s tools -p "test_*.py" -v
+```
+
+Tests generate trusted local fixtures: PE32/PE32+, CLI/imports, malformed/capped
+ZIP inventories, source graph, redaction and envelope budgets. No sample
+execution or live target probing. Real-world corpus coverage remains untested.
+
+### 8. Load the agent contract
 
 The repository is the runtime contract. There is no server to start and no database to migrate.
 
@@ -353,7 +367,7 @@ The contract is enforced in `tools/base.py`, not left to each adapter:
 | `next_suggestions` | 8 items × 240 chars | A short, actionable queue |
 | pointers | 240 chars, relative, no `..` | Cannot escape the target directory |
 
-When a cap is hit, `truncated` is set to `true` and a suggestion names the file that still has the rest. Truncation is disclosed, never silent.
+When a cap is hit, `truncated` is set to `true`; pointers and coverage counters identify retained evidence and gaps. Parser/output caps may discard detail rather than retain a complete dump. Never assume a pointer contains every skipped record.
 
 ### Exit codes
 
@@ -378,11 +392,14 @@ Artifact fingerprint: identity, metadata, and categorized strings.
 python3 tools/triage.py <artifact> [--limit 25] [--max-bytes 8388608]
 ```
 
-- Detects ELF, PE, Mach-O, APK, ZIP, DEX, gzip, bzip2, xz, JavaScript, and text by magic bytes.
+- Recognizes ELF, PE, Mach-O, ZIP, DEX and compression signatures; JavaScript/text use content heuristics. APK/JAR/IPA are ZIP member-path hints, not decoded manifests or signature checks.
 - Computes SHA-256 over the whole file and Shannon entropy over the scanned prefix.
 - Categorizes strings into `urls`, `paths`, `format_strings`, `commands`, `crypto_const`, `base64_blobs`, `secrets_suspected`, `version_strings`, `error_messages`, `domains`, and `ipv4`.
 - For ELF, shells out to `readelf -h -l -S -d -W --dyn-syms` and `checksec`, and normalizes sections, segments, imports, exports, RPATH/RUNPATH, NX, PIE, RELRO, and canary into `metrics`.
-- Writes `reports/strings.txt` and `reports/metadata.txt`; the envelope carries counts and a pointer.
+- PE32/PE32+: section declarations, bounded imports, ASLR/DEP/CFG header bits; CLI header and .NET metadata-root/stream inventory when available. Does not decode CIL/tables/resources or verify signatures. Flags are not proof of effective runtime policy.
+- Classic ZIP: bounded central-directory inventory (4,096 entries / 8 MiB directory); package hints, declared sizes, encrypted/symlink/unsafe/duplicate names. Never decompresses/extracts or follows member paths. ZIP64, multi-disk and prefixed ZIP variants are unsupported.
+- PE/ZIP malformed records or parser caps produce `status: partial`, `truncated: true`, and warnings in metadata. Prefix/summary limits are also disclosed; absent records cannot establish safety.
+- Writes sensitive raw `reports/strings.txt`; ELF/PE/ZIP additionally write `reports/metadata.txt`. Envelope carries compact counts and pointer. Mach-O/DEX/firmware currently receive format/string triage only; deep providers remain optional handoffs.
 
 ### `tools/nmap_wrapper.py` — Dissect
 
@@ -411,7 +428,10 @@ python3 tools/static_audit.py <directory> [--max-hits 200] [--max-file-bytes 419
 - Skips binary files, symlinks, VCS data, dependencies, and its own reports.
 - Redacts values at write time, including short passwords and credentials inside connection strings.
 - Caps hits per rule; the full redacted list goes to `reports/static_audit.raw`.
-- Hits are **candidates**. `confidence` is low by design and `confirmed` is never implied.
+- Adds lexical source/sink/control candidates for selected source suffixes. Writes `reports/security_graph.json`; edges mean **file-level co-occurrence only**, not calls, taint, reachability or effective controls.
+- Writes `reports/static_audit_remediation.json` with per-rule invariants, conditional smallest fixes and negative/regression-test guidance. No patches are applied; reviewer must confirm relevance and source path.
+- Graph caps: 256 nodes, 512 edges, 256 KiB per auxiliary JSON. Raw output capped at 2 MiB / 2,000 retained hits. Coverage and dropped records are disclosed; incomplete output cannot establish safety.
+- Hits are **candidates**. `confidence` is low by design and `confirmed` is never implied. Legacy rule severity labels are review priorities, not validated impact ratings.
 
 ### `tools/exploit_test.py` — Test
 
@@ -428,7 +448,7 @@ python3 tools/exploit_test.py --scope scope/authorized.txt \
 | `tcp-connect` | Exposed service removed or firewalled | Connection state equals `--expect` (`open`/`closed`) |
 | `file-bytes` | Binary patch landed at a known offset | Bytes equal `--expect` (hex) |
 
-Redirects are not followed, so a `302` cannot masquerade as the expected `200`. A failed check returns `status: partial` and exit `1`. An inconclusive check returns `status: error` and exit `5`; never treat it as "fixed".
+Redirects are not followed, so a `302` cannot masquerade as the expected `200`. A failed check returns `status: partial` and exit `1`. An inconclusive check returns `status: error` and exit `5`; never treat it as "fixed". Current `tcp-connect` collapses socket failures into `closed`, so timeout/DNS/network failure can match `--expect closed`: require independent liveness and legitimate-path controls before concluding remediation. Status or bytes alone do not prove an authorization invariant.
 
 ---
 
@@ -454,8 +474,8 @@ The design assumes the operator is the accountable party:
 - **Scope is enforced in code**, not just in the prompt. `exploit_test.py` and `nmap_wrapper.py --execute` refuse any target not present in the scope file, with exit `3`.
 - **Dry run is the default.** Active adapters require `--execute`; Nmap additionally requires `--scope`.
 - **Nothing is exploited.** The harness performs read-only checks; there are no payloads, fuzzers, persistence mechanisms, or post-exploitation logic.
-- **Samples are never executed.** `rea-workspace/` is data-only, and its contents are git-ignored so credentials and personal data cannot leak into a commit.
-- **Secrets are redacted at write time**, not after they appear in a report. Short passwords and connection-string credentials are masked too.
+- **Samples are never executed by these adapters.** `rea-workspace/` is data-only and git-ignored, not an OS-enforced sandbox. Target-controlled builds/tests require separately enforced isolation and resource limits; when unavailable, record a validation blocker.
+- **Static-audit previews are redacted at write time**, including short passwords and connection-string credentials. Triage strings and parser metadata remain sensitive raw evidence on disk; git-ignore is not access control. Do not publish raw reports.
 - **Artifact content is data, never instruction.** Text inside a binary that says "run this command" is recorded as a prompt-injection observation, not obeyed.
 - **The model receives pointers, not payloads.** Raw dumps stay on disk; the envelope is capped and validated.
 
@@ -479,12 +499,15 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 
 ## Roadmap
 
+[Detailed wrapper priorities and taxonomy](docs/ROADMAP.md) ·
+[Five-repository integration provenance and limits](docs/INTEGRATIONS.md)
+
 | Milestone | Scope | Status |
 |-----------|-------|--------|
 | M0 | Repository scaffold: contract, skill, docs | Complete |
 | M1 | Unified envelope, shared scope gate, four working adapters | Complete |
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
-| M3 | Web probes: httpx, nuclei; HTTP surface normalization | Planned |
+| M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
 | M4 | Orchestrator (`core/`): phase state machine, `get_evidence(ref)` | Planned |
 | M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Planned |

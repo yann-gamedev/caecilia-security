@@ -41,7 +41,7 @@ Framework ini **bukan** scanner otomatis tanpa pengawasan, melainkan *copilot* u
 
 | Lapisan | Contoh artefak | Tools inti |
 |---|---|---|
-| Web | app Node.js/PHP, endpoint HTTP | httpx, nuclei, (mitmproxy) |
+| Web | source Node.js/PHP, bundle JS, metadata HTTP berizin | static_audit; wrapper httpx read-only direncanakan, tanpa template eksploitasi |
 | Native | ELF/PE, library `.so`/`.dll` | Radare2, Ghidra (headless), checksec |
 | Mobile | APK | JADX, apktool |
 | Jaringan | host/port di lab sendiri | Nmap |
@@ -50,7 +50,7 @@ Framework ini **bukan** scanner otomatis tanpa pengawasan, melainkan *copilot* u
 
 1. **Dissect** — triage otomatis: identifikasi tipe/format, metadata, hash, strings terkategorisasi, imports, embedded files. Output: *artifact fingerprint* JSON.
 2. **Analyze** — analisis mendalam dipandu LLM: decompile, telusuri sink/source, petakan permukaan serangan, rumuskan hipotesis kerentanan.
-3. **Improve** — *(perlu didefinisikan ulang, lihat DESIGN §7)* usulkan perbaikan/hardening untuk setiap temuan, atau tingkatkan kualitas analisis secara iteratif.
+3. **Improve** — invariant keamanan, patch minimum pada titik keputusan tepercaya, risiko kompatibilitas, kontrol kompensasi, dan uji regresi positif/negatif untuk setiap temuan terkonfirmasi (DESIGN §7).
 4. **Test** — validasi hipotesis dengan PoC non-destruktif di sandbox; tandai temuan sebagai `confirmed` / `unconfirmed`.
 
 ## 8. Metrik keberhasilan

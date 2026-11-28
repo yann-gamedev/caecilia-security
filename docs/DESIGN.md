@@ -27,7 +27,7 @@ caecilia-security/
 │   ├── exploit_test.py   # Test: verifikasi non-destruktif
 │   ├── fixtures/         # artefak uji deterministik
 │   ├── radare.py, ghidra.py, jadx.py, apktool.py   # direncanakan
-│   └── httpx.py, nuclei.py                          # direncanakan
+│   └── httpx.py                                    # direncanakan; lihat ROADMAP.md
 ├── rea-workspace/        # target (milik sendiri/berizin) + bukti + hasil
 │   └── <target-id>/
 │       ├── input/        # artefak asli (read-only)
@@ -76,13 +76,16 @@ Setiap wrapper:
 Prinsip hemat-konteks:
 - **Kategorisasi + skoring strings** (lihat §5), bukan dump semua.
 - **Budget per kategori** (mis. top 50), sisanya tetap di disk.
-- **`truncated` + `artifacts`** memberi tahu LLM bahwa detail penuh tersedia untuk diambil.
+- **`truncated` + `artifacts`** mengarahkan LLM ke bukti lokal dan batas coverage; data yang dipotong oleh parser/output cap tidak dijamin tersedia lengkap.
 
 ## 5. Fase Dissect — triage hemat-noise
 
 `triage.py` menghasilkan *artifact fingerprint*:
 - **Identitas:** format (ELF/PE/APK/…), arsitektur (ELF machine), size, sha256.
-- **Metadata (ELF, v0.1):** imports/exports, sections, segmen, mitigasi (readelf + checksec: NX/PIE/RELRO/canary), RPATH/RUNPATH. Output mentah → `reports/metadata.txt`.
+- **Metadata ELF:** imports/exports, sections, segmen, mitigasi (readelf + checksec: NX/PIE/RELRO/canary), RPATH/RUNPATH.
+- **Metadata PE/CLI:** section/import declarations, ASLR/DEP/CFG bits, metadata-root dan stream inventory .NET; tanpa CIL/resource decoding atau signature verification.
+- **Inventory ZIP klasik:** maksimal 4.096 entry / 8 MiB direktori, declared sizes, unsafe/encrypted/symlink/duplicate names; APK/JAR/IPA hanya petunjuk path. Tanpa extraction/decompression; ZIP64/multi-disk/prefixed ZIP tidak didukung. Data rusak/cap menghasilkan partial dengan warning.
+- Detail → `reports/metadata.txt` (teks ELF, JSON PE/ZIP), pointer + scalar counts saja di envelope. Format lain belum punya deep parser lokal.
 - **Strings terkategorisasi**, bukan mentah:
   - `urls`, `paths`, `format_strings`, `commands`, `crypto_const`, `base64_blobs`
   - `secrets_suspected` (entropi tinggi / pola key)
@@ -95,18 +98,27 @@ Prinsip hemat-konteks:
 - LLM bekerja di atas envelope; untuk detail memanggil `get_evidence(ref)` yang membaca file terstruktur.
 - Riwayat fase disimpan sebagai state ringkas (`target_id`, temuan terkonfirmasi, hipotesis terbuka) agar antar-fase tidak membawa seluruh transkrip.
 
-## 7. Catatan: fase "Improve" perlu dipertajam
+## 7. Improve — Remediation & Hardening
 
-"Improve" ambigu dalam konteks RE. Dua tafsir yang masuk akal:
-- **(a) Remediation** — untuk tiap temuan terkonfirmasi, hasilkan rekomendasi hardening + contoh patch. Ini menambah nilai defensif dan membedakan framework dari sekadar scanner ofensif.
-- **(b) Refinement** — loop yang mempertajam analisis (minta tool lebih dalam, kurangi false-positive) sebelum masuk Test.
+Improve menghasilkan invariant keamanan, patch minimum pada titik keputusan
+tepercaya, risiko kompatibilitas, kontrol kompensasi, dan uji regresi positif /
+negatif. Refinement tetap loop internal Analyze; bukan alasan melompati gate.
 
-Usulan: jadikan **(a) sebagai output utama** fase Improve, dan (b) sebagai loop internal Analyze. Dengan begitu urutan D→A→I→T tetap bermakna: temukan → pahami → sarankan perbaikan → buktikan.
+`static_audit.py` menyediakan graf sinyal leksikal dan panduan remediasi sebagai
+artefak tambahan. Edge berarti koeksistensi dalam file, **bukan** aliran data,
+call graph, kontrol efektif, atau bukti exploitability. LLM memeriksa sumber,
+callers, transformasi dan otorisasi sebelum mengonfirmasi jalur. Panduan scanner
+bukan patch otomatis dan prioritas rule bukan severity temuan terkonfirmasi.
+
+Ledger analisis manual mencatat hipotesis, fakta sumber, unit coverage, blocker,
+penolakan dan validasi independen. `needs_validation` tidak diberi severity.
+State review ini tidak mengubah status envelope `ok | partial | error`.
+Provenance dan batas adopsi: [INTEGRATIONS.md](INTEGRATIONS.md).
 
 ## 8. Fase Test — model keamanan PoC
 
 - Hanya target di `/rea-workspace` dengan penanda kepemilikan.
-- Berjalan di **sandbox terisolasi** (container/VM), jaringan hanya loopback.
+- Kode target hanya boleh berjalan dalam **sandbox OS terisolasi** (container/VM): tanpa egress, environment allowlist kosong, target/toolchain read-only, scratch-only writes, limit CPU/memori/proses/disk/waktu. Folder workspace bukan sandbox; enforcement otomatis belum tersedia. Jika kontrol tidak lengkap, blokir eksekusi dan catat `needs_validation`.
 - PoC bersifat **idempoten**, memakai **file canary/marker**, tidak mengubah data target.
 - Kriteria sukses: *proof of reachability & control*, lalu berhenti (lihat brainstorm poin 3).
 - Setiap PoC + buktinya tersimpan di `poc/`; status temuan → `confirmed`.

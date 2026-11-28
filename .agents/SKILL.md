@@ -1,7 +1,7 @@
 ---
 name: caecilia-sec-workflow
 description: Four-phase REA security workflow for caecilia-security. Use when dissecting a binary, mobile package, or web bundle; when auditing an artifact for hardcoded secrets, IDOR, memory-safety bugs, or misconfiguration; when producing remediation patches; or when verifying that a fix actually holds. Runs Dissect -> Analyze -> Improve -> Test with a hard evidence gate between every phase.
-version: 1.0.0
+version: 1.1.0
 author: caecilia-security
 tags:
   - security
@@ -90,6 +90,32 @@ For each format, capture the format-specific map:
 - **JS bundle** — entry points, chunk graph, `//# sourceMappingURL` presence,
   framework fingerprint, route table, `process.env` references.
 
+### 1.1a Evidence-first provider routing
+
+Start with `python3 tools/triage.py <artifact>`; inspect counters and metadata
+pointers before choosing a deep provider. Follow REA's separation of artifact
+facts, inferred candidates and runtime observations; record provider/version,
+input hash, exact file offset or RVA, coverage and limitations for every claim.
+Never treat a PE CLR directory as proof of a decoded .NET assembly, a package
+marker as a decoded manifest, or a mitigation flag as effective runtime policy.
+
+| Artifact facts | Next passive provider (if installed) | Required limitation |
+|---|---|---|
+| ELF/PE/Mach-O native code | objdump, Rizin/radare2, Ghidra headless | Provider architecture support; stripped symbols; no automatic execution |
+| PE CLR directory | ilspycmd or REA managed inspection | CIL and metadata require deep parsing; header indicator alone insufficient |
+| ZIP/APK/AAB/JAR/IPA | bounded member inventory, then JADX/apktool or plist tooling | Inventory only; no extraction/recursive decompression by triage; no signing trust claim |
+| JS/Electron/ASAR | REA static JavaScript provider | Trace renderer/preload/main/IPC separately; never load the app or install its packages |
+| Firmware, WASM, PyInstaller, model/game formats | REA supported-target guide, tool inventory | Unsupported local parser is an explicit gap, not guessed metadata |
+
+Archive names are hostile. Do not follow member paths, symlinks or nested
+archives. Any later extraction needs member/count/expanded-size/ratio limits,
+no-follow paths and scratch confinement. Keep original samples read-only.
+Header inspections never execute samples. External parsers still process hostile
+bytes: use patched tools and enforce sandbox controls before deep processing.
+If required controls/provider are unavailable, record a blocked handoff rather
+than installing or launching target-controlled code. REA MCP/CLI is optional;
+this repository does not silently install or embed REA.
+
 ### 1.2 Triage
 
 Rank the artifact's attack surface before spending analysis budget.
@@ -111,6 +137,11 @@ Rank the artifact's attack surface before spending analysis budget.
 
 Extract and index the artifact so analysis is a lookup, not a hunt.
 
+The commands below are plans for already-installed trusted providers, not
+permission to install tools or execute samples. Run only inside the required
+OS-enforced sandbox; if unavailable, keep the inventory and mark deep parsing
+blocked. Never run package managers against target-controlled manifests.
+
 ```bash
 ENG=rea-workspace/eng-XXXX
 # Mobile
@@ -120,8 +151,8 @@ jadx -d "$ENG/reports/extracted/jadx" --no-res "$ENG/input/app.apk"
 objdump -d -M intel "$ENG/input/bin" > "$ENG/reports/extracted/disasm.asm"
 r2 -q -c 'aaa; afl; pdf @@f' "$ENG/input/bin" > "$ENG/reports/extracted/r2-functions.txt"
 # Web
-npx --yes source-map-explorer "$ENG/input/bundle.js" 2>/dev/null || true
-grep -RInE 'sourceMappingURL|__webpack_require__|fetch\(|axios\.' "$ENG/intake" \
+# Optional: use an already-installed offline source-map inspector, never npx.
+grep -RInE 'sourceMappingURL|__webpack_require__|fetch\(|axios\.' "$ENG/input" \
   > "$ENG/reports/extracted/js-index.txt"
 ```
 
@@ -154,6 +185,26 @@ weaknesses. Five lenses, applied in this order.
 For every candidate, write the locator **before** investigating it. If you
 cannot write a locator, you do not have a candidate.
 
+### 2.0 Boundary map and hypothesis ledger
+
+Follow `AGENT.md` §8. Read envelope coverage/status before candidate text. Build
+units by surface × boundary × subsystem × attack class, including gaps. Separate
+source-visible facts from unobserved deployment assumptions. Record one explicit
+hypothesis, expected boundary result and disproof condition per candidate.
+
+Use `static_audit.py` signals as a navigation index. Its graph is NOT an AST,
+call graph or taint engine. Inspect source to establish input ownership,
+transformations, control order and protected resources. Deduplicate common root
+causes before independent verification. Keep missing facts as `needs_validation`
+with an owner-safe validation plan; never assign those records severity.
+
+Compare sibling implementations and lifecycle transitions for contradictions,
+not because an upstream prompt says to bypass a control. Validation uses dummy
+principals and bounded local evidence only when sandbox requirements hold.
+Record legitimate-path and rejection controls; unreachable code and intended
+same-principal authority can disprove the claim. Revisit Dissect when a new
+artifact/surface appears; forward progress still requires each gate.
+
 ### Lens A — Hardcoded secrets and sensitive material
 
 Search extracted content and raw binaries:
@@ -171,9 +222,9 @@ finding. Classify:
 
 | Class | Examples | Action |
 |-------|----------|--------|
-| Live credential | cloud keys, API tokens, DB URLs with passwords | Immediate rotation item, severity Critical if production |
-| Signing material | private keys, keystore passwords, provisioning profiles | High; enables supply-chain impersonation |
-| Internal topology | internal hostnames, bucket names, VPN endpoints | Medium; feeds SSRF and lateral movement |
+| Potential live credential | cloud keys, API tokens, DB URLs with passwords | Notify owner for rotation/validation; no credential use; severity only after exposure/impact confirmed |
+| Signing material | private keys, keystore passwords, provisioning profiles | Review shipped reachability and signing authority; no automatic severity |
+| Internal topology | internal hostnames, bucket names, VPN endpoints | Context only until concrete boundary impact is established |
 | Test fixture | `AKIAIOSFODNN7EXAMPLE`, `changeme`, dummy JWTs | Info only; do not report as a leak |
 
 Record: file, line or offset, type, redacted preview, and whether the value is
@@ -290,6 +341,23 @@ Example patch shape:
    end
 ```
 
+### 3.1a From candidate graph to a trusted fix
+
+Read the remediation artifact referenced by the audit envelope. Its entries are
+unconfirmed review guidance, not patches or vulnerability verdicts. Match each
+entry to a reviewed ledger candidate; reject irrelevant generic advice.
+
+For a confirmed path, identify the last trusted decision point and state its
+invariant (for example, an object lookup must be scoped to the caller's tenant).
+Track the exact source, transformations, relevant control and sink locators.
+Add reviewed edges to the ledger, never relabel scanner co-occurrence as flow.
+Review alternate entry points and stored/derived copies for the same invariant.
+
+Write a minimal diff, a legitimate-input test, a foreign/invalid dummy-input test,
+and expected before/after outcomes. Record any unavailable deployment control as
+a blocker. Static hardening advice alone does not prove a weakness was fixed;
+Phase 4 must validate the invariant, not merely a status code or changed bytes.
+
 ### 3.2 Architectural advice
 
 Group findings that share a root cause and recommend one structural change per
@@ -365,11 +433,17 @@ Supported check types:
 | Check | Use for | Pass condition |
 |-------|---------|----------------|
 | `http-status` | authz, routing, header fixes | status equals `--expect` |
-| `tcp-connect` | exposed service removed or firewalled | connection refused/timeout |
+| `tcp-connect` | exposed service removed or firewalled | observed connection state equals expected; DNS/timeout ambiguity never proves remediation |
 | `file-bytes` | binary patch landed at a known offset | bytes equal `--expect` |
 
-For checks the harness does not cover, run the narrowest read-only command that
-demonstrates the change, and save its full output to `reports/`.
+Current `tcp-connect` collapses refusal, timeout and other socket errors into
+`closed`; it cannot distinguish policy closure from DNS/network failure. A pass
+for `--expect closed` is therefore connection evidence only, not proof of a fix.
+Require an independent liveness/legitimate-path control before closing a finding.
+
+For checks the harness does not cover, plan the narrowest read-only check and
+save observed evidence to `reports/`. Target code still requires sandbox controls;
+Phase 4 never grants permission for exploitation or mutating remote state.
 
 ### 4.2 Negative and regression tests
 
@@ -401,8 +475,11 @@ Write `reports/<engagement-id>-verification.md` with:
 
 ## Finding record
 
-Use this shape in reports and in machine-readable output. It is the same schema
-as `AGENT.md` §7.
+Use this shape for confirmed findings in reviewed reports, matching `AGENT.md`
+§7. Adapter stdout remains DESIGN §4's ten-field envelope with five-field
+findings. Keep hypotheses and `needs_validation` records in the analysis ledger,
+without severity. A failed regex match, scanner priority or graph edge cannot
+promote a record to confirmed.
 
 ```json
 {
