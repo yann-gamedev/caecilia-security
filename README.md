@@ -109,9 +109,10 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 | Phase 1 network surface (`tools/nmap_wrapper.py`) | **Working** | Dry run by default, scope-gated execution, XML normalization |
 | Phase 2 source audit (`tools/static_audit.py`) | **Working** | 8 secret/config rules, lexical source/sink/control graph, conditional remediation hints |
 | Phase 4 verification (`tools/exploit_test.py`) | **Working** | 3 read-only checks, scope-gated, dry run by default |
+| Orchestrator CLI (`caecilia.py`) | **Working (partial)** | Runs Phase 1 + Phase 2 as child processes and renders one snapshot; no phase state machine, no `get_evidence(ref)` |
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
 | Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
-| Orchestrator (`core/`) | **Planned** | Phase state machine and evidence retrieval |
+| Orchestrator state machine (`core/`) | **Planned** | Trigger policy, gate enforcement and evidence retrieval across all four phases |
 | Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
 
 All Python adapters are stdlib-only. External tools are optional and detected at runtime.
@@ -280,7 +281,26 @@ adds a Node/Express fixture where `.js` does populate the lexical graph, yet
 broken object access is confirmed by source review alone. Third-party
 real-world corpus coverage remains untested.
 
-### 8. Load the agent contract
+### 8. Run Phase 1 and Phase 2 with one command
+
+```bash
+python3 caecilia.py analyze rea-workspace/target-02-web-idor/input
+```
+
+`caecilia.py` runs `tools/triage.py` on each artifact and `tools/static_audit.py`
+on the target, then merges both ten-field envelopes into one
+**Security Posture Snapshot**: status per phase, a curated metric slice, every
+finding the envelopes carried, deduplicated next steps and the report pointers.
+Exit `0` only when every phase returned `status: ok`.
+
+It is an orchestrator, not an analyzer. It adds no findings, parses no raw
+reports, and stays stdlib-only (the snapshot is fixed-width text, not `rich`, to
+keep the zero-dependency contract). Targets are file or directory; a directory
+is fingerprinted one level deep, capped at 10 artifacts, and multiple artifacts
+get report ids suffixed with the full file name (`app.c` and `app.exe` stay
+distinct) so their reports do not overwrite each other. `--workspace`, `--target-id` and `--timeout` are passed through.
+
+### 9. Load the agent contract
 
 The repository is the runtime contract. There is no server to start and no database to migrate.
 
@@ -389,6 +409,21 @@ When a cap is hit, `truncated` is set to `true`; pointers and coverage counters 
 ---
 
 ## Tool reference
+
+### `caecilia.py` — orchestrate
+
+Single entry point that runs the phase wrappers and renders one snapshot.
+
+```bash
+python3 caecilia.py analyze <file-or-directory> [--workspace rea-workspace] \
+  [--target-id ID] [--timeout 300]
+```
+
+- Runs `tools/triage.py` per artifact and `tools/static_audit.py` per target as child processes, then reads the envelope each one prints on stdout. Stdout is decoded from its first `{`; stderr stays diagnostic.
+- Validates the 10-field contract per envelope and reports a field mismatch instead of guessing. A tool that emits no envelope becomes an `ERROR` line, not a silent zero.
+- Renders status/exit per phase, a curated metric slice (at most six keys, remainder counted), every finding, deduplicated next steps and workspace-relative report pointers.
+- Exit `0` only when every phase reports `ok`; `1` for `partial`/`ERROR`; `2` for a missing target or an empty directory. It never executes the target, adds findings or re-parses raw reports.
+- Directory targets are fingerprinted one level deep, capped at 10 artifacts. Multiple artifacts get `<target-id>--<stem>` triage ids so reports do not overwrite. No `rich` dependency: the snapshot is fixed-width text.
 
 ### `tools/triage.py` — Dissect
 
@@ -514,7 +549,7 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 | M1 | Unified envelope, shared scope gate, four working adapters | Complete |
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
 | M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
-| M4 | Orchestrator (`core/`): phase state machine, `get_evidence(ref)` | Planned |
+| M4 | Orchestrator (`core/`): phase state machine, `get_evidence(ref)` | In progress: `caecilia.py analyze` runs Phase 1 + 2 and merges envelopes; state machine and `get_evidence(ref)` outstanding |
 | M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Planned |
 | M7 | CI gate: hardening checks and secret scanning on every commit | Planned |

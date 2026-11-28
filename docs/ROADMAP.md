@@ -1,6 +1,8 @@
 # Roadmap wrapper JSON — taksonomi dan prioritas
 
-Status: rencana, bukan tool yang sudah terpasang. Sumber dipin dan lisensi dicatat
+Status: sebagian sudah terpasang. `caecilia.py` (orchestrator CLI), `triage.py`,
+`static_audit.py`, `nmap_wrapper.py` dan `exploit_test.py` sudah ada; tabel di bawah
+adalah rencana wrapper tambahan yang belum dibuat. Sumber dipin dan lisensi dicatat
 pada [INTEGRATIONS.md](INTEGRATIONS.md). Acuan katalog Hackingtool:
 `c3a858990f1f772e5c59f10c51f1a7aeb888ef23`.
 
@@ -58,7 +60,27 @@ cukup. Backend REA opsional (`ilspycmd`/managed, Electron/ASAR, WASM, firmware)
 masuk antrean setelah adapter P1 terbukti; ini perluasan dari REA, bukan klaim
 bahwa semua format sudah didukung oleh triage.
 
-## 3. Syarat penerimaan setiap wrapper
+## 3. Orchestrator utama (dibuat)
+
+`caecilia.py analyze <path>` adalah antarmuka CLI utama. Isinya kecil dan sengaja
+tidak pintar:
+
+| Aspek | Status | Bukti / batas |
+|---|---|---|
+| Menjalankan `tools/triage.py` + `tools/static_audit.py` sebagai child process | **Selesai** | `caecilia.py`; exit code dan envelope dibaca per tool |
+| Validasi kontrak envelope 10 field | **Selesai** | field mismatch dilaporkan sebagai `ERROR`, bukan ditebak |
+| Snapshot konsol gabungan (status, metrics, findings, next steps, pointers) | **Selesai** | fixed-width text; `rich` sengaja tidak dipakai agar kontrak stdlib-only tetap |
+| Target direktori satu level, cap 10 artefak, id unik per artefak | **Selesai** | `target-01-c-overflow-vuln_app.c` vs `-vuln_app.exe`: nama file penuh, bukan stem, setelah bug tabrakan ditemukan saat dry-run |
+| Phase state machine + gate antar-fase | **Belum** | `caecilia.py` tidak memaksa urutan gate; ini milik `core/` |
+| `get_evidence(ref)` untuk menarik bukti dari `reports/` | **Belum** | pointer hanya dicetak, tidak dibaca |
+| Fase 3 (Improve) dan Phase 4 (Test) dalam satu alur | **Belum** | masih tool manual per-fase |
+| Mode PCAP/timeline/mobile-bundle | **Belum** | tetap rencana, lihat tabel di atas |
+
+Batas yang berlaku: orchestrator tidak menambah temuan, tidak membaca raw report,
+dan tidak menjalankan target. Kegagalan satu tool menghasilkan `Snapshot: partial`
+dengan exit 1, bukan ringkasan "sukses" yang menyembunyikan error.
+
+## 4. Syarat penerimaan setiap wrapper
 
 1. Turunkan dari `BaseSecurityTool`; sepuluh field envelope dan lima field
    finding tidak berubah. Scalar counters, coverage gaps dan pointer saja di
@@ -77,7 +99,7 @@ bahwa semua format sudah didukung oleh triage.
 7. Phase 4 tetap non-destruktif. Tidak boleh menambahkan exploit/payload,
    credential verification, mutasi remote atau target execution otomatis.
 
-## 4. Sengaja tidak diintegrasikan
+## 5. Sengaja tidak diintegrasikan
 
 - Xerosploit/MITM, phishing, malware/RAT/C2, persistence, brute force credential,
   DoS, privilege escalation dan post-exploitation.
@@ -89,7 +111,7 @@ bahwa semua format sudah didukung oleh triage.
   katalog arbitrer. Kebutuhan dinamis hanya boleh jadi rencana terpisah dengan
   otorisasi dan sandbox OS; bukan bagian iterasi ini.
 
-## 5. Publikasi perubahan
+## 6. Publikasi perubahan
 
 Setelah batch signifikan tervalidasi: `git status`, `git add .`, periksa staged
 paths, `git commit -m "feat: <ringkasan spesifik>"`, `git push origin main`.
