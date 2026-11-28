@@ -83,10 +83,42 @@ input unchanged. Compatibility changes: names above 15 bytes now rejected,
 missing secret fails closed. Re-enable stack protection in production builds;
 mitigations never replace bounds checks.
 
-Next-phase plan only: isolated sandbox tests for 0/15-byte names, rejection at
-16/17 bytes, incorrect password, absent/empty configuration, and sanitizer checks
-where supported. No Phase 4 execution or exploit attempted; remediation runtime
-behavior not yet verified.
+## Phase 4 — safe crash PoC (run 2026-11-28)
+
+`tools/fixtures/crash_test.py` (mirrored to the engagement workspace as
+`poc/crash_test.py`) runs the **self-authored** executable with `subprocess.run`,
+sends `"A" * n` as `argv[1]`, and records the process result. No shellcode, no
+debugger attach, no gadget search, no network or persistence interaction.
+
+```powershell
+python3 -B rea-workspace/target-01-c-overflow/poc/crash_test.py `
+  rea-workspace/target-01-c-overflow/input/vuln_app.exe `
+  --out rea-workspace/target-01-c-overflow/reports/poc_result.json
+```
+
+| Input bytes | Exit code | Verdict |
+|---|---|---|
+| 8, 15, 16 | `0x00000001` | exited |
+| **20 (requested headline case)** | **`0x00000001`** | **exited, no fault** |
+| 24, 32, 64 | `0xC0000005` | access_violation |
+
+**The 20-byte premise did not hold on this build.** Twenty bytes is past the
+16-byte buffer boundary but does not reach the saved return address in this
+stack layout; the first fatal fault appears at **24 bytes**. The result file
+therefore keeps `primary_case` (20 bytes) unedited next to the measured ladder,
+reports `first_crashing_input_bytes: 24`, and marks CWE-121 `confirmed` on the
+basis `out_of_bounds_write_reached_a_fault` — not on a crash at the requested
+size.
+
+The out-of-bounds write itself is deterministic in C semantics (16 input bytes
+require 17 output bytes including NUL); *when* that becomes a fault depends on
+stack layout, optimization and CRT. The 20-vs-24 difference is a build artifact,
+not a difference in the defect. `artifact_sha256_before == artifact_sha256_after`
+confirms the binary was not modified by the test.
+
+Not proven, not claimed: control-flow hijack, code execution, authentication
+bypass via the overflow. Remediation runtime behavior is still unverified; the
+next-phase sandbox plan above remains outstanding.
 
 ## Regression check and scope
 
@@ -98,7 +130,9 @@ python3 -B -m unittest discover -s tools -p "test_*.py" -v
 Regression copies trusted fixture into temporary workspace, invokes both CLI
 adapters on source, verifies hashes, ten-field envelopes, at most 40 scalar
 metrics, persisted reports, secret redaction, remediation handoff, unchanged
-input and explicit C graph gap. It never compiles or executes target code.
+input and explicit C graph gap. The regression suite itself never compiles or
+executes target code; the Phase 4 crash run above is a separate, manual,
+operator-requested step against the self-authored fixture only.
 Manual run additionally exercised compiled PE triage. Focused E2E check passed;
-full stdlib suite passed **28 tests**. Manual analysis is not an automated
+full stdlib suite passed all tests. Manual analysis is not an automated
 causal-analysis engine; generated file is not proof of patch efficacy.

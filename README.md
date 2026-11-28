@@ -271,10 +271,13 @@ python3 -B -m unittest discover -s tools -p "test_*.py" -v
 ```
 
 Tests generate trusted local fixtures: PE32/PE32+, CLI/imports, malformed/capped
-ZIP inventories, source graph, redaction and envelope budgets. No sample
-execution or live target probing. [Dummy C Phase 1–3 E2E](docs/E2E-C-OVERFLOW.md)
-also covers source CLI handoff and records a manually compiled PE run; overflow
-requires source review because C is not modeled by the lexical graph. Third-party
+ZIP inventories, source graph, redaction and envelope budgets. The regression
+suite never compiles or executes fixture code. [Dummy C Phase 1-4 E2E](docs/E2E-C-OVERFLOW.md)
+covers source CLI handoff, a manually compiled PE run and a bounded crash probe
+(24-byte threshold, not the requested 20); overflow still requires source review
+because C is not modeled by the lexical graph. [Web IDOR E2E](docs/E2E-WEB-IDOR.md)
+adds a Node/Express fixture where `.js` does populate the lexical graph, yet
+broken object access is confirmed by source review alone. Third-party
 real-world corpus coverage remains untested.
 
 ### 8. Load the agent contract
