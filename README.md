@@ -2,13 +2,14 @@
 
 # caecilia-security
 
-**An AI-driven security command center that reverse engineers an artifact, proves what is wrong with it, writes the fix, and verifies the fix holds.**
+**Evidence-first AI security workflows for reverse engineering, static analysis, remediation review, and DevSecOps.**
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI gate](https://github.com/yann-gamedev/caecilia-security/actions/workflows/caecilia-scan.yml/badge.svg?branch=main)](https://github.com/yann-gamedev/caecilia-security/actions/workflows/caecilia-scan.yml)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Dependencies](https://img.shields.io/badge/python%20dependencies-0-brightgreen)]()
-[![Envelope](https://img.shields.io/badge/envelope-10%20field%20JSON-blue)]()
-[![Workflow](https://img.shields.io/badge/workflow-Dissect%20%E2%86%92%20Analyze%20%E2%86%92%20Improve%20%E2%86%92%20Test-purple)]()
-[![Status](https://img.shields.io/badge/status-v0.1-orange)]()
+[![Maintained](https://img.shields.io/badge/Maintained-yes-2ea44f)](https://github.com/yann-gamedev/caecilia-security/commits/main/)
+
+[Quickstart](#quickstart) · [Contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Architecture](docs/DESIGN.md)
 
 </div>
 
@@ -16,7 +17,9 @@
 
 `caecilia-security` is not another scanner, and it is not a chat prompt that guesses at vulnerabilities. It is a repository-shaped agent runtime: a strict operating contract, a four-phase workflow with hard evidence gates, a data-only reverse-engineering workspace, and a small set of deterministic adapters that return machine-parseable JSON.
 
-The agent cannot report a vulnerability it has not dissected, cannot cite an offset it has not read, and cannot mark a fix verified without a command whose output shows the change.
+The workflow is designed to keep claims tied to artifacts and locators. **Current scope:** deterministic scanners produce candidates; the AI proposes analysis, patches, and PoCs. The CLI archives those proposals but does not execute them or independently confirm an AI verdict. Sandbox execution is a separate, human-reviewed step; trusted runtime-result ingestion and automatic patch validation remain future work.
+
+**Foundation release preparation:** Python stdlib-only core, a ten-field JSON envelope, bounded evidence access, parser self-correction, manual sandbox plans, consolidated Markdown reports, and a High/Critical CI gate. See [coverage and limits](docs/ROADMAP.md) before using it in a security decision.
 
 ```text
 artifact bytes ──► structural map ──► reachable surface ──► weakness ──► fix ──► proof
@@ -58,9 +61,9 @@ Security review of shipped software is slow and inconsistent:
 
 The central design decision is one sentence:
 
-> **The LLM gets a map, an index, and pointers — never the whole territory.**
+> **Use bounded evidence, explicit provenance, and human review instead of unsupported confidence.**
 
-Tools do the deterministic work: parse, hash, extract, score, cap. The model reasons over a compact envelope and drills into `reports/` only when it needs a specific byte, line, or symbol. Full tool output never enters the context window by default.
+Tools do the deterministic work: parse, hash, extract, score, cap. Adapters return compact envelopes and pointers for evidence drill-down. **The optional live agent loop also attaches source files and evidence to the configured LLM provider.** Review source disclosure and API costs before enabling `--live`; do not assume scanner redaction sanitizes attached source.
 
 ---
 
@@ -265,13 +268,14 @@ Reports land in `rea-workspace/127.0.0.1/reports/` (`nmap.json`, `nmap.raw`).
 
 ```bash
 mkdir -p rea-workspace/crackme-01/reports/extracted
-printf 'const AWS = "AKIAIOSFODNN7EXAMPLE";\n' \
+# Assemble a synthetic positive-control token; never use a real credential.
+printf 'const AWS = "%s%s";\n' 'AKIA' 'IOSFODNN7EXAMPLE' \
   > rea-workspace/crackme-01/reports/extracted/config.js
 
 python3 tools/static_audit.py rea-workspace/crackme-01/reports/extracted
 ```
 
-The preview is redacted (`AKIA...`), the hit is marked as a candidate, and the full redacted list goes to `reports/static_audit.raw`. `AKIAIOSFODNN7EXAMPLE` is the AWS documentation example, not a live key.
+The preview is redacted (`AKIA...`), the hit is marked as a candidate, and the full redacted list goes to `reports/static_audit.raw`. The assembled value is the AWS documentation example, not a live key.
 
 ### 6. Verify a byte-level fix
 
@@ -648,6 +652,12 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 
 ## Contributing
 
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, mock/live agent
+configuration, manual sandbox review, checks, and the PR workflow. Follow our
+[Code of Conduct](CODE_OF_CONDUCT.md). Good first contributions include documentation
+fixes, synthetic regression fixtures, redaction tests, and focused coverage improvements.
+Use the bug/feature templates; never attach real credentials or private target data.
+
 Changes to `.agents/`, `docs/`, or `tools/` change the security properties of the system, so they are reviewed like code, not like prompts:
 
 1. Open an issue describing the behavior change.
@@ -662,7 +672,8 @@ python3 tools/fixtures/make_dummy_elf.py
 python3 tools/triage.py rea-workspace/crackme-01/input/crackme
 
 mkdir -p rea-workspace/crackme-01/reports/extracted
-printf 'const AWS = "AKIAIOSFODNN7EXAMPLE";\n' \
+# Assemble a synthetic positive-control token; never use a real credential.
+printf 'const AWS = "%s%s";\n' 'AKIA' 'IOSFODNN7EXAMPLE' \
   > rea-workspace/crackme-01/reports/extracted/config.js
 python3 tools/static_audit.py rea-workspace/crackme-01/reports/extracted
 

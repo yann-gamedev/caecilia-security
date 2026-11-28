@@ -64,7 +64,7 @@ path printed. Logs identify blocked blob ID and High/Critical counts only.
   secret validation. Scanner produces a ten-field envelope internally; never
   changes finding severity or audit history for CI convenience.
 
-`.caecilia-ci.json` contains **exact path + SHA-256 + reason** exemptions for four
+`.caecilia-ci.json` contains **exact path + SHA-256 + reason** exemptions for three
 reviewed pre-existing documentation/positive-control fixtures that deliberately
 contain synthetic secret-shaped examples. Whole-file hash is over Git blob bytes,
 not Windows working-tree CRLF; any change invalidates that exemption and fails.

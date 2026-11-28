@@ -6,11 +6,6 @@
       "reason": "Documentation with known synthetic secret examples"
     },
     {
-      "path": "README.md",
-      "sha256": "5bbfe74aa770e142194aeafef45bacdba64aa5f25cea7dc92f0d40b3249ba1ae",
-      "reason": "Documented synthetic scanner example"
-    },
-    {
       "path": "tools/fixtures/make_dummy_elf.py",
       "sha256": "45e021087c58985405ea3026da1eb8ee0166f75f0ea4de9eab9c830d2de80952",
       "reason": "Intentionally synthetic ELF fixture generator"

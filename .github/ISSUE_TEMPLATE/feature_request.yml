@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a focused improvement with clear scope and safety boundaries.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Who needs this, and what is difficult today? Use authorized, non-sensitive examples.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the smallest useful change and how success would be tested.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Can current tools, configuration, or documentation cover this need?
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety, dependencies, and compatibility
+      description: Note effects on authorization, secrets, source disclosure, execution, resource budgets, envelope schema, and licensing.
+    validations:
+      required: true
