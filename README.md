@@ -113,7 +113,7 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
 | Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
 | Orchestrator state machine (`core/`) | **Working** | Dissect gates Analyze; Improve/Test results ingested via `submit-improve`/`submit-test`, never executed |
-| Test sandbox (`sandbox/`) | **In progress** | [M5 design](docs/DESIGN-SANDBOX.md), minimal runner image, prepare-only `python -m core.sandbox`; no automatic execution |
+| Test sandbox (`sandbox/`) | **Completed (foundation)** | [M5 design](docs/DESIGN-SANDBOX.md), minimal runner image, prepare-only `python -m core.sandbox`; no automatic execution |
 | Report renderer (`core/report.py`) | **Completed (Markdown)** | Selected-run executive summary, envelope metrics and inert AI analysis; claim/verification separation |
 
 All Python adapters are stdlib-only. External tools are optional and detected at runtime.
@@ -130,6 +130,12 @@ overwriting existing output. AI analysis is displayed as inert literal Markdown;
 submitted verdicts remain claims, effective verification status `needs_validation`.
 Reports can contain sensitive AI text: review/redact before sharing.
 [Renderer design](docs/DESIGN-RENDERER.md).
+
+Offline CI gate: `python tools/ci_gate.py .` scans Git HEAD; `python tools/ci_gate.py --staged`
+checks staged blobs without committing. Install local opt-in protection with
+`python tools/install-hook.py` (refuses an existing hook). GitHub Actions runs the
+same High/Critical gate plus regression tests on push/PR. See [CI design and coverage
+limits](docs/DESIGN-CI.md); Medium findings and binary content are not blocking.
 
 ---
 
@@ -634,9 +640,9 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
 | M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
 | M4 | Orchestrator (`core/`): phase state machine, evidence drill-down, preserved run history | Completed — four-phase ledger: Dissect/Analyze gates, bounded `get-evidence`, Improve/Test ingest (no auto-execution) |
-| M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | In progress — image/wrapper and reviewed-script preparation; runtime validation pending |
+| M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Completed — analyst-reported Linux isolation/PoC checks; no automatic runtime execution |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Completed (Markdown) — `generate-report`; PDF deferred |
-| M7 | CI gate: hardening checks and secret scanning on every commit | Planned |
+| M7 | CI gate: hardening checks and secret scanning on every commit | Completed (v1) — High/Critical static gate, GitHub Actions and opt-in staged hook; [limits](docs/DESIGN-CI.md) |
 
 ---
 

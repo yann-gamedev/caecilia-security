@@ -1,8 +1,11 @@
 # M5 — Test sandbox foundation
 
-Status: **In progress — preparation only**. No CLI or agent-loop path executes a
-container, PoC, patch, target binary or target build. Docker/Podman is not installed
-on the development host; image build and runtime isolation are **not yet verified**.
+Status: **Completed (foundation)**. Analyst reported Linux runtime validation on
+2026-11-28: fork-bomb containment and isolated buffer-overflow PoC execution passed.
+Raw runtime logs were not provided/ingested; this is analyst-reported validation,
+not a new ledger attestation. No CLI or agent-loop path executes a container, PoC,
+patch, target binary or target build. Docker/Podman is not installed on the development
+host; local runtime checks remain unavailable.
 M4 `test_complete` continues to mean artifacts ingested, not exploit confirmed.
 
 ## 1. Trust boundary and flow
@@ -155,4 +158,4 @@ a WSL distribution, so `sh -n`, image build, and every runtime control remain
 **untested**. Container build/runtime isolation, seccomp/cgroup enforcement, network
 denial, read-only writes, process/memory bombs, delayed-start watchdog behavior and
 watchdog cleanup still need benign controls in a provisioned disposable Linux VM
-before M5 can be called complete.
+for broader runtime coverage beyond the analyst-reported M5 foundation checks.

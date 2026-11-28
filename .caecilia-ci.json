@@ -1,0 +1,24 @@
+{
+  "allowlist": [
+    {
+      "path": ".agents/SKILL.md",
+      "sha256": "454faf1795b694830cf4c4fbb0c87fb0823b971043862921d3aeb76dab8ae156",
+      "reason": "Documentation with known synthetic secret examples"
+    },
+    {
+      "path": "README.md",
+      "sha256": "5bbfe74aa770e142194aeafef45bacdba64aa5f25cea7dc92f0d40b3249ba1ae",
+      "reason": "Documented synthetic scanner example"
+    },
+    {
+      "path": "tools/fixtures/make_dummy_elf.py",
+      "sha256": "45e021087c58985405ea3026da1eb8ee0166f75f0ea4de9eab9c830d2de80952",
+      "reason": "Intentionally synthetic ELF fixture generator"
+    },
+    {
+      "path": "tools/test_static_audit.py",
+      "sha256": "19f5b9ae02208aba60e999efcdbc7a2c4dc0c70aaf11ab687e0fa80c6903c5ea",
+      "reason": "Positive-control scanner tests with synthetic secret strings"
+    }
+  ]
+}

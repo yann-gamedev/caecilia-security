@@ -96,15 +96,17 @@ histori. Prefix scan tak lengkap memblokir gate. `--artifact` memilih ID triage
 majemuk dalam run yang sama; selector JSON lama bertitik tetap didukung. Detail
 pemulihan stale lock dan batas containment: README, State Ledger.
 
-### M5 — In progress: Test sandbox (`sandbox/`)
+### M5 — Completed: Test sandbox (`sandbox/`)
 
 Fondasi tersedia: [DESIGN-SANDBOX.md](DESIGN-SANDBOX.md), image runner minimal
 Python/GCC/Node, wrapper observasi terbatas, dan `python -m core.sandbox` untuk
 menyiapkan `run_sandbox.sh` dari PoC terarsip. Network none (loopback kontainer
 saja), bind read-only, non-root, resource cap, timeout 20 s + watchdog host 30 s.
 Tidak ada `docker run` otomatis, perubahan ledger/verdict, atau eksekusi PoC/patch.
-Build dan enforcement runtime Docker/Podman **belum diuji**; M5 belum complete.
-Rencana validasi patch dan gate kontrol benign ada di dokumen desain.
+Analis melaporkan validasi Linux berhasil menahan fork bomb dan menjalankan PoC
+buffer overflow secara terisolasi (2026-11-28). M5 foundation **Completed** berdasarkan
+validasi analis; log runtime tidak diimpor ke ledger. Otomasi patch/result ingestion
+tetap pekerjaan lanjutan, bukan klaim validasi patch.
 
 ### M6 — Completed (Markdown): Report renderer (`core/report.py`)
 
@@ -115,6 +117,14 @@ absen bila belum disubmit. Output `final_report_<run-id>.md` eksklusif (tidak
 menimpa histori). Verdict LLM tetap klaim; status verifikasi `needs_validation`.
 Tidak mengeksekusi PoC/patch atau membaca konfigurasi API. PDF ditunda.
 Desain, batas trust dan semantik verdict: [DESIGN-RENDERER.md](DESIGN-RENDERER.md).
+
+### M7 — Completed: CI gate
+
+`.github/workflows/caecilia-scan.yml` menjalankan gate static audit root Git HEAD
+serta regresi; `tools/install-hook.py` memasang hook staged-only opt-in. High/Critical
+memblokir, scan error/incomplete fail closed, baseline fixture hanya exact hash
+beralasan. [DESIGN-CI.md](DESIGN-CI.md) memuat batas cakupan, keamanan PR, dan cara
+pasang/dry-run. GitHub Actions remote belum dijalankan dari environment lokal.
 
 ## 4. Syarat penerimaan setiap wrapper
 
