@@ -112,7 +112,7 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 | Orchestrator CLI (`caecilia.py`) | **Working** | Phase 1 + 2 snapshot, gated state ledger, run-isolated reports and bounded `get-evidence` |
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
 | Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
-| Orchestrator state machine (`core/`) | **Working** | Dissect gates Analyze; Improve/Test remain manual, not automatically authorized |
+| Orchestrator state machine (`core/`) | **Working** | Dissect gates Analyze; Improve/Test results ingested via `submit-improve`/`submit-test`, never executed |
 | Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
 
 All Python adapters are stdlib-only. External tools are optional and detected at runtime.
@@ -326,8 +326,21 @@ and reports are retained; no cleanup or automatic retry deletes evidence.
 State machine: `pending → dissect_running → dissect_ok → analyze_running →
 completed`. A nonzero exit, invalid envelope, `partial` status, incomplete
 prefix scan (`bytes_scanned < size_bytes`) or 10-artifact cap blocks progression
-(`blocked`). Exceptions mark `interrupted`. Improve/Test
-remain explicit human-authorized phases, never automatic. File input audits only
+(`blocked`). Exceptions mark `interrupted`. Improve/Test are never run
+automatically; agent-authored results are ingested into an existing `completed` run:
+
+```bash
+python3 caecilia.py submit-improve <target-id> --run <run-id> \
+  --report analysis.md --patch fixed.c          # completed → improve_complete
+python3 caecilia.py submit-test <target-id> --run <run-id> \
+  --poc poc.py --verdict confirmed              # improve_complete → test_complete
+```
+
+Files (1 byte–4 MiB) are copied into a fresh `reports/submissions/<phase>-<uuid>/`
+with SHA-256 pointers; wrong order, unknown run or resubmission is rejected without
+touching the ledger. `executed_by_cli` is always `false`: the verdict is a recorded
+`submitter_assertion` about the original finding, not CLI-run PoC or patch validation.
+File input audits only
 that file via a run-local copy. An engagement directory uses its `input/`;
 other directories are fingerprinted one level deep and audited recursively.
 
@@ -606,7 +619,7 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 | M1 | Unified envelope, shared scope gate, four working adapters | Complete |
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
 | M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
-| M4 | Orchestrator (`core/`): phase state machine, evidence drill-down, preserved run history | Completed — Dissect/Analyze gates and bounded `get-evidence`; Improve/Test remain manual |
+| M4 | Orchestrator (`core/`): phase state machine, evidence drill-down, preserved run history | Completed — four-phase ledger: Dissect/Analyze gates, bounded `get-evidence`, Improve/Test ingest (no auto-execution) |
 | M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Planned |
 | M7 | CI gate: hardening checks and secret scanning on every commit | Planned |

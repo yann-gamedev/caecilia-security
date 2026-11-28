@@ -305,8 +305,29 @@ def main(argv: list[str] | None = None) -> int:
     evidence_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     evidence_parser.add_argument("--run", help="Run id; defaults to latest, legacy reports if no ledger")
     evidence_parser.add_argument("--artifact", help="Recorded artifact target id for multi-artifact triage")
+    for command in ("submit-improve", "submit-test"):
+        submit_parser = subparsers.add_parser(command, help="Archive agent-authored phase results; no execution")
+        submit_parser.add_argument("target_id")
+        submit_parser.add_argument("--run", required=True)
+        submit_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+        if command == "submit-improve":
+            submit_parser.add_argument("--report", required=True)
+            submit_parser.add_argument("--patch", required=True)
+        else:
+            submit_parser.add_argument("--poc", required=True)
+            submit_parser.add_argument("--verdict", choices=("confirmed", "disproved"), required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command.startswith("submit-"):
+            if not args.target_id or normalize_target_id(args.target_id) != args.target_id:
+                raise ValueError("invalid target-id")
+            phase = args.command.removeprefix("submit-")
+            files = {"report": args.report, "patch": args.patch} if phase == "improve" else {"poc": args.poc}
+            with RunLedger(Path(args.workspace), args.target_id, args.run) as ledger:
+                entry = ledger.submit(phase, files, getattr(args, "verdict", None))
+                print(json.dumps({"run_id": args.run, "state": ledger.run["state"],
+                                  "submission": entry}, indent=2))
+            return 0
         if args.command == "get-evidence":
             if not args.target_id or normalize_target_id(args.target_id) != args.target_id:
                 raise ValueError("invalid target-id")

@@ -212,6 +212,90 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("files_scanned=1", result.stdout)
 
+    def test_submissions_complete_four_phase_cycle_without_execution(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as scratch:
+            workspace, source = self._workspace_with(
+                scratch, "submit", ROOT / "tools/fixtures/server.js")
+            result = run_cli("analyze", str(source), "--workspace", str(workspace))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ledger_path = workspace / "submit/ledger.json"
+            read = lambda: json.loads(ledger_path.read_text())
+            run_id = read()["runs"][0]["run_id"]
+            report, patch, poc = [Path(scratch) / name for name in ("analysis.md", "fixed.js", "poc.py")]
+            report.write_text("Source-reviewed dummy analysis")
+            patch.write_text("// dummy patch\n")
+            poc.write_text("raise RuntimeError('must never execute')\n")
+            common = ("submit", "--workspace", str(workspace), "--run", run_id)
+            original = ledger_path.read_bytes()
+            early = run_cli("submit-test", *common, "--poc", str(poc), "--verdict", "confirmed")
+            self.assertEqual(early.returncode, 2)
+            self.assertEqual(ledger_path.read_bytes(), original)
+            missing = run_cli("submit-improve", *common, "--report", str(report), "--patch", str(patch)+"missing")
+            self.assertEqual(missing.returncode, 2)
+            self.assertEqual(ledger_path.read_bytes(), original)
+            improve = run_cli("submit-improve", *common, "--report", str(report), "--patch", str(patch))
+            self.assertEqual(improve.returncode, 0, improve.stderr)
+            self.assertEqual(read()["runs"][0]["state"], "improve_complete")
+            after_improve = ledger_path.read_bytes()
+            duplicate = run_cli("submit-improve", *common, "--report", str(report), "--patch", str(patch))
+            self.assertEqual(duplicate.returncode, 2)
+            self.assertEqual(ledger_path.read_bytes(), after_improve)
+            tested = run_cli("submit-test", *common, "--poc", str(poc), "--verdict", "confirmed")
+            self.assertEqual(tested.returncode, 0, tested.stderr)
+            run = read()["runs"][0]
+            self.assertEqual(len(read()["runs"]), 1)
+            self.assertEqual(run["state"], "test_complete")
+            self.assertEqual([p["phase"] for p in run["phases"]], ["dissect", "analyze", "improve", "test"])
+            self.assertEqual(run["phases"][-1]["verdict"], "confirmed")
+            for phase in run["phases"][2:]:
+                self.assertFalse(phase["executed_by_cli"])
+                for role, item in phase["artifacts"].items():
+                    data = {"report": report, "patch": patch, "poc": poc}[role].read_bytes()
+                    archived = workspace / "submit" / run["workspace"] / "submit" / item["ref"]
+                    self.assertEqual(archived.read_bytes(), data)
+                    self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
+            latest = ledger_path.read_bytes()
+            duplicate = run_cli("submit-test", *common, "--poc", str(poc), "--verdict", "disproved")
+            self.assertEqual(duplicate.returncode, 2)
+            self.assertEqual(ledger_path.read_bytes(), latest)
+            unknown = run_cli("submit-test", "submit", "--workspace", str(workspace), "--run", "unknown",
+                              "--poc", str(poc), "--verdict", "disproved")
+            self.assertEqual(unknown.returncode, 2)
+            self.assertEqual(ledger_path.read_bytes(), latest)
+
+    def test_submission_artifact_limits_and_disproved_verdict(self):
+        from core.workflow import RunLedger
+        with tempfile.TemporaryDirectory() as scratch:
+            workspace = Path(scratch)
+            with RunLedger(workspace, "negative") as ledger:
+                for phase in ("dissect", "analyze"):
+                    ledger.start(phase)
+                    ledger.finish(phase, [{"tool": "triage", "error": None, "exit_code": 0,
+                        "envelope": {"status": "ok", "target_id": "negative", "metrics": {}}}])
+                run_id = ledger.run["run_id"]
+            report = workspace / "report.md"
+            patch = workspace / "fixed.c"
+            report.write_text("ok")
+            patch.write_bytes(b"")
+            path = workspace / "negative/ledger.json"
+            original = path.read_bytes()
+            with self.assertRaises(ValueError):
+                with RunLedger(workspace, "negative", run_id) as ledger:
+                    ledger.submit("improve", {"report": report, "patch": patch})
+            self.assertEqual(path.read_bytes(), original)
+            patch.write_bytes(b"X" * (4 * 1024 * 1024 + 1))
+            with self.assertRaises(ValueError):
+                with RunLedger(workspace, "negative", run_id) as ledger:
+                    ledger.submit("improve", {"report": report, "patch": patch})
+            self.assertEqual(path.read_bytes(), original)
+            patch.write_text("fixed")
+            with RunLedger(workspace, "negative", run_id) as ledger:
+                ledger.submit("improve", {"report": report, "patch": patch})
+            with RunLedger(workspace, "negative", run_id) as ledger:
+                ledger.submit("test", {"poc": patch}, "disproved")
+            self.assertEqual(json.loads(path.read_text())["runs"][0]["phases"][-1]["verdict"], "disproved")
+
     def test_no_subcommand_exits_two(self):
         result = subprocess.run([sys.executable, "-B", str(CLI)],
                                 capture_output=True, text=True, timeout=60, check=False)

@@ -1,4 +1,5 @@
 """Run history with exclusive writer lock; bounded, target-contained drill-down."""
+import hashlib
 import json
 import os
 import re
@@ -62,7 +63,8 @@ def atomic_json(path, value):
 
 class RunLedger:
     """Dissect must pass completely before Analyze starts. No auto Improve/Test."""
-    def __init__(self, workspace, target_id):
+    def __init__(self, workspace, target_id, run_id=None):
+        self.selected_run_id = run_id
         self.target_id = target_id
         self.target = contained(workspace, target_id)
         self.target.mkdir(parents=True, exist_ok=True)
@@ -81,6 +83,15 @@ class RunLedger:
                 raise ValueError("invalid ledger; refusing to overwrite history")
             if self.path.exists() and self.path.stat().st_size > MAX_LEDGER_BYTES - LEDGER_RUN_RESERVE:
                 raise ValueError("ledger capacity reached; retain this workspace and start a new workspace")
+            if self.selected_run_id is not None:
+                self.run = next((r for r in self.data["runs"]
+                                 if r["run_id"] == self.selected_run_id), None)
+                if self.run is None:
+                    raise ValueError("unknown run id; submission cannot create a run")
+                self.workspace = contained(self.target, self.run["workspace"])
+                if not self.workspace.is_dir():
+                    raise ValueError("run workspace is missing")
+                return self
             run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8]
             self.workspace = contained(self.target, "runs/" + run_id)
             self.workspace.mkdir(parents=True, exist_ok=False)
@@ -94,7 +105,64 @@ class RunLedger:
             raise
 
     def save(self):
+        if len((json.dumps(self.data, indent=2, ensure_ascii=True) + "\n").encode("utf-8")) > MAX_LEDGER_BYTES:
+            raise ValueError("ledger capacity exceeded; history was not overwritten")
         atomic_json(self.path, self.data)
+
+    def submit(self, phase, files, verdict=None):
+        """Ingest caller-authored artifacts, never execute or verify their claims."""
+        required = {"improve": "completed", "test": "improve_complete"}
+        if self.selected_run_id is None or phase not in required:
+            raise ValueError("submission requires an existing run and supported phase")
+        if self.run["state"] != required[phase]:
+            raise ValueError(f"{phase} gate requires state {required[phase]}")
+        expected_phases = ["dissect", "analyze"] + (["improve"] if phase == "test" else [])
+        if ([p["phase"] for p in self.run["phases"]] != expected_phases
+                or any(p["status"] != "ok" for p in self.run["phases"])):
+            raise ValueError("prior phases must be complete and successful")
+        if phase == "test" and verdict not in {"confirmed", "disproved"}:
+            raise ValueError("test verdict must be confirmed or disproved")
+        roles = {"report", "patch"} if phase == "improve" else {"poc"}
+        if set(files) != roles:
+            raise ValueError("missing or unexpected submission artifacts")
+        payloads = {}
+        for role, source in files.items():
+            source = Path(source).absolute()
+            source = contained(source.parent, source.name)
+            if not source.is_file():
+                raise ValueError(f"{role} must be a regular file")
+            with source.open("rb") as handle:
+                content = handle.read(MAX_JSON_BYTES * 4 + 1)
+            if not content or len(content) > MAX_JSON_BYTES * 4:
+                raise ValueError(f"{role} must contain 1 byte to 4 MiB")
+            payloads[role] = content
+        started = utc_now()
+        # Unique directory: a failed ledger save may leave orphan evidence, never
+        # overwrite it on retry. Completed submissions are rejected by the gate.
+        relative = f"reports/submissions/{phase}-{uuid.uuid4().hex}"
+        destination = contained(contained(self.workspace, self.target_id), relative)
+        destination.mkdir(parents=True, exist_ok=False)
+        pointers = {}
+        for role, content in payloads.items():
+            filename = {"report": "analysis.md", "patch": "patch.txt", "poc": "poc.py"}[role]
+            with (destination / filename).open("xb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            pointers[role] = {"ref": relative + "/" + filename,
+                              "size_bytes": len(content),
+                              "sha256": hashlib.sha256(content).hexdigest()}
+        entry = {"phase": phase, "status": "ok", "started_utc": started,
+                 "finished_utc": utc_now(), "basis": "submitter_artifacts_ingested",
+                 "executed_by_cli": False, "artifacts": pointers}
+        if phase == "test":
+            entry.update(verdict=verdict, verdict_source="submitter_assertion",
+                         verdict_scope="original_finding_not_patch_validation")
+        self.run["phases"].append(entry)
+        self.run["state"] = phase + "_complete"
+        self.run["finished_utc"] = entry["finished_utc"]
+        self.save()
+        return entry
 
     def start(self, phase):
         required = {"dissect": "pending", "analyze": "dissect_ok"}
@@ -134,6 +202,10 @@ class RunLedger:
 
     def __exit__(self, kind, value, traceback):
         try:
+            if self.selected_run_id is not None:
+                # submit() commits only after every artifact was archived.
+                # Rejected submissions must not mutate the existing run state.
+                return
             if kind is not None:
                 self.run["state"] = "interrupted"
                 if self.run["phases"] and self.run["phases"][-1]["status"] == "running":

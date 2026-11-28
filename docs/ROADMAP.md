@@ -74,12 +74,13 @@ tidak pintar:
 | Phase state machine + gate antar-fase | **Completed** | `core/workflow.py`: pending → Dissect → Analyze → completed; incomplete/cap/error memblokir Analyze |
 | `get-evidence <target-id> <ref>` | **Completed** | Locator raw, baris +/-5, JSON index/Pointer; batas baca/output dan containment path |
 | State Ledger dan riwayat audit | **Completed** | `ledger.json` atomik, lock eksklusif, workspace unik per run; laporan lama tidak ditimpa |
-| Fase 3 (Improve) dan Phase 4 (Test) dalam satu alur | **Belum** | masih tool manual per-fase |
+| Fase 3 (Improve) dan Phase 4 (Test) dalam satu alur | **Completed** | `submit-improve`/`submit-test`: ingest artefak + verdict ke run yang ada; CLI tidak mengeksekusi patch/PoC |
 | Mode PCAP/timeline/mobile-bundle | **Belum** | tetap rencana, lihat tabel di atas |
 
 **M4 — Completed** untuk state machine Dissect/Analyze, evidence drill-down,
-dan ledger riwayat. Improve/Test tetap manual; status ini bukan klaim eksekusi
-empat fase otomatis atau sandbox OS.
+ledger riwayat, dan ingest Improve/Test (`improve_complete` → `test_complete`).
+Verdict adalah asersi submitter; status ini bukan klaim eksekusi empat fase
+otomatis, validasi patch, atau sandbox OS.
 
 `analyze` tidak membaca raw report atau menjalankan target. `get-evidence`
 hanya membaca blok raw yang dipilih: maksimum scan teks 8 MiB, JSON 1 MiB,
