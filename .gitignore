@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# Local LLM API key for core/agent_loop.py --live. Never commit.
+.env
+
 # Engagement-specific authorization files name client infrastructure.
 scope/
 

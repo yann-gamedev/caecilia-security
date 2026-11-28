@@ -1,7 +1,7 @@
 # Design — Agent Loop (`core/agent_loop.py`)
 
-Status: **mock by default; `--live` calls DeepSeek `deepseek-flash`**
-(DeepSeek-V4.1-Flash-1017) over stdlib `urllib`. Live mode is not yet verified
+Status: **mock by default; `--live` calls `deepseek-v4.1-flash-1017-mod`** via the
+OpenAI-compatible tokenflow gateway (`https://api.tokenflow.id/v1`) over stdlib `urllib`. Live mode is not yet verified
 against the real API in this repository.
 
 ## 1. Goal
@@ -87,9 +87,11 @@ Rejection is all-or-nothing: an invalid response leaves the run at
   forge a reply block. Non-printable characters are shown as `\xNN` escapes.
 - **What leaves the machine (`--live`).** Owner-authorized (PRD: own code only):
   contract files, envelopes and **unredacted source**, including hardcoded secrets
-  such as target-01's dummy password, go to `api.deepseek.com`. Raw reports and
-  binaries stay local. The key is read from `CAECILIA_API_KEY` and sent only as the
-  `Authorization` header; it is never logged or archived. Do not use `--live` on
+  such as target-01's dummy password, go to the configured gateway (default
+  `api.tokenflow.id`, which forwards to the model provider). Raw reports and
+  binaries stay local. The key is read from `CAECILIA_API_KEY` (process env, else
+  the git-ignored repo-root `.env`) and sent only as the `Authorization` header;
+  it is never logged or archived. Do not use `--live` on
   third-party or customer code without that owner's consent.
 - **Live replies.** `finish_reason` other than `stop` (e.g. `length`) is appended
   to the archived reply, so the strict parser rejects it visibly.
@@ -102,7 +104,7 @@ Rejection is all-or-nothing: an invalid response leaves the run at
 | Directory targets read live `input/` | Source in the prompt may differ from what was audited if `input/` changes mid-run | Copy directory input into the run like file input |
 | Single attempt, no retry | One bad response ends the run at `completed` | Retry loop on `ValueError` from the parser, same run id |
 | Raw reply outside the ledger | `llm_raw.txt` is a file, not hashed/recorded in `ledger.json` | Add a `response` role to `submit-improve` if audit needs it |
-| One provider, hardcoded | Model/URL are constants | Env override when a second provider is actually needed |
+| `.env` parser is minimal | `KEY=VALUE` lines, `#` comments, outer quotes stripped; no `export`, no multiline | Swap for a real dotenv reader if configs grow |
 | No retry/backoff on HTTP 429/5xx | Transient API errors fail the run (run stays `completed`) | Bounded retry in `live_llm` |
 | One analysis for all findings | Multi-finding targets share one patch | One prompt per finding once the context is per-finding |
 
@@ -118,7 +120,12 @@ python3 core/agent_loop.py <target> [--workspace rea-workspace] [--target-id ID]
 | Mode | LLM | Network | Requires |
 |---|---|---|---|
 | default | `mock_llm`: fixed MOCK reply, verdict `confirmed` | none | — |
-| `--live` | `live_llm`: `POST https://api.deepseek.com/chat/completions`, model `deepseek-flash`, single user message, `max_tokens` 65536, non-streaming | yes | `CAECILIA_API_KEY` set; checked before any run is created |
+| `--live` | `live_llm`: `POST {CAECILIA_API_BASE}/chat/completions`, model `CAECILIA_API_MODEL`, single user message, `max_tokens` 65536, non-streaming | yes | `CAECILIA_API_KEY` set; checked before any run is created |
+
+Live config: `cp .env.example .env`, then fill `CAECILIA_API_KEY`. Defaults are
+`CAECILIA_API_BASE=https://api.tokenflow.id/v1` and
+`CAECILIA_API_MODEL=deepseek-v4.1-flash-1017-mod`. Process env vars with the same
+names override `.env`. `.env` is git-ignored; never commit a key.
 
 Both modes write a real ledger entry and `llm_raw.txt`. Use a scratch
 `--workspace` for dry runs to keep engagement ledgers clean. A live verdict is

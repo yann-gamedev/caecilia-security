@@ -53,21 +53,27 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(prompt.count("<file "), 1)
         self.assertIn("[2 file(s) not attached", prompt)
 
-    def test_live_llm_requires_key_and_posts_deepseek_request(self):
+    def test_live_llm_reads_key_and_posts_openai_request(self):
         from unittest import mock
-        with mock.patch.dict(agent_loop.os.environ, {}, clear=True):
-            with self.assertRaises(RuntimeError):
-                agent_loop.live_llm("p")
-        reply = mock.MagicMock()
-        reply.__enter__.return_value.read.return_value = json.dumps(
-            {"choices": [{"finish_reason": "length", "message": {"content": "<analysis>"}}]}).encode()
-        with mock.patch.dict(agent_loop.os.environ, {"CAECILIA_API_KEY": "k"}), \
-                mock.patch.object(agent_loop.urllib.request, "urlopen", return_value=reply) as urlopen:
-            text = agent_loop.live_llm("prompt")
+        with tempfile.TemporaryDirectory() as scratch:
+            env_file = Path(scratch) / ".env"
+            with mock.patch.object(agent_loop, "ENV_FILE", env_file), \
+                    mock.patch.dict(agent_loop.os.environ, {}, clear=True):
+                with self.assertRaises(RuntimeError):
+                    agent_loop.live_llm("p")
+                env_file.write_text('# comment\nCAECILIA_API_KEY="file-key"\n', encoding="utf-8")
+                self.assertEqual(agent_loop.llm_config(), ("file-key", agent_loop.API_BASE, agent_loop.API_MODEL))
+            reply = mock.MagicMock()
+            reply.__enter__.return_value.read.return_value = json.dumps(
+                {"choices": [{"finish_reason": "length", "message": {"content": "<analysis>"}}]}).encode()
+            with mock.patch.object(agent_loop, "ENV_FILE", env_file), \
+                    mock.patch.dict(agent_loop.os.environ, {"CAECILIA_API_KEY": "k"}, clear=True), \
+                    mock.patch.object(agent_loop.urllib.request, "urlopen", return_value=reply) as urlopen:
+                text = agent_loop.live_llm("prompt")
         request = urlopen.call_args[0][0]
-        self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
-        self.assertEqual(request.get_header("Authorization"), "Bearer k")
-        self.assertEqual(json.loads(request.data)["model"], "deepseek-flash")
+        self.assertEqual(request.full_url, "https://api.tokenflow.id/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer k")  # env wins over .env
+        self.assertEqual(json.loads(request.data)["model"], "deepseek-v4.1-flash-1017-mod")
         self.assertEqual(text, "<analysis>\n[finish_reason=length]")  # truncation stays visible
 
     def test_mock_loop_reaches_test_complete(self):
