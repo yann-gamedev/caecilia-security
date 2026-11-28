@@ -1,0 +1,535 @@
+<div align="center">
+
+# caecilia-security
+
+**An AI-driven security command center that reverse engineers an artifact, proves what is wrong with it, writes the fix, and verifies the fix holds.**
+
+[![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Dependencies](https://img.shields.io/badge/python%20dependencies-0-brightgreen)]()
+[![Envelope](https://img.shields.io/badge/envelope-10%20field%20JSON-blue)]()
+[![Workflow](https://img.shields.io/badge/workflow-Dissect%20%E2%86%92%20Analyze%20%E2%86%92%20Improve%20%E2%86%92%20Test-purple)]()
+[![Status](https://img.shields.io/badge/status-v0.1-orange)]()
+
+</div>
+
+---
+
+`caecilia-security` is not another scanner, and it is not a chat prompt that guesses at vulnerabilities. It is a repository-shaped agent runtime: a strict operating contract, a four-phase workflow with hard evidence gates, an isolated reverse-engineering sandbox, and a small set of deterministic adapters that return machine-parseable JSON.
+
+The agent cannot report a vulnerability it has not dissected, cannot cite an offset it has not read, and cannot mark a fix verified without a command whose output shows the change.
+
+```text
+artifact bytes ──► structural map ──► reachable surface ──► weakness ──► fix ──► proof
+       │                  │                    │                │          │        │
+       └──────────────────┴────────────────────┴────────────────┴──────────┴────────┘
+                          every arrow is an evidence gate
+```
+
+---
+
+## Table of contents
+
+- [Why this exists](#why-this-exists)
+- [The REA workflow](#the-rea-workflow)
+- [What ships today](#what-ships-today)
+- [Repository layout](#repository-layout)
+- [Quickstart](#quickstart)
+- [The envelope contract](#the-envelope-contract)
+- [Tool reference](#tool-reference)
+- [Agent initialization](#agent-initialization)
+- [Safety model](#safety-model)
+- [Design principles](#design-principles)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Why this exists
+
+Security review of shipped software is slow and inconsistent:
+
+- The artifact is a binary, an APK, or a minified bundle, so there is no source to read until someone maps the structure.
+- Two engineers describe the same bug with two different locators, so triage and re-testing do not compose.
+- Remediation advice is generic, and verification is skipped, so nobody knows whether the fix actually landed.
+- AI assistants asked to "check this app" produce confident prose with invented offsets, invented CVEs, and no reproducible evidence.
+
+`caecilia-security` fixes the process, not just the prompt. Every phase leaves a file behind. Every finding carries a locator. Every fix carries a test.
+
+The central design decision is one sentence:
+
+> **The LLM gets a map, an index, and pointers — never the whole territory.**
+
+Tools do the deterministic work: parse, hash, extract, score, cap. The model reasons over a compact envelope and drills into `reports/` only when it needs a specific byte, line, or symbol. Full tool output never enters the context window by default.
+
+---
+
+## The REA workflow
+
+**Reverse Engineer Anything (REA)** treats a shipped artifact as the primary source of truth. Instead of asking what the code *should* do, it establishes what the artifact *does*: which sections exist, which entry points are reachable, which strings are embedded, which protections are missing, and which data flows cross a trust boundary.
+
+```mermaid
+flowchart LR
+    A([Artifact]) --> B[Dissect]
+    B -->|map + custody| C[Analyze]
+    C -->|findings + locators| D[Improve]
+    D -->|patch + regression test| E[Test]
+    E -->|fix holds| F([Report])
+    E -->|fix fails| C
+```
+
+| Phase | Question | What it produces | Exit gate | Adapters today |
+|-------|----------|------------------|-----------|----------------|
+| **1. Dissect** | What is this? | Hash, format, structure, metadata, categorized strings, network surface | You cannot analyze what you have not mapped | `triage.py`, `nmap_wrapper.py` |
+| **2. Analyze** | What is wrong? | Ranked, locatable findings with raw evidence | No finding without a locator and a mechanism | `static_audit.py` (leads) |
+| **3. Improve** | How is it fixed? | Diffs, regression tests, architectural guidance | No finding without a patch or an accepted-risk record | Agent-authored (no adapter yet) |
+| **4. Test** | Does it hold? | Expected vs observed, with the command that produced it | No "verified" without a command and its output | `exploit_test.py` |
+
+A phase is complete only when its gate passes. A conclusion that skips a gate is downgraded to an observation. The full procedure lives in [`.agents/SKILL.md`](.agents/SKILL.md); the non-negotiable rules live in [`.agents/AGENT.md`](.agents/AGENT.md).
+
+### What each phase means in practice
+
+**Dissect.** Copy the artifact into `rea-workspace/<target-id>/input/`, hash it, and map it. For an ELF, `triage.py` reports class, type, machine, sections, segments, imports, exports, RPATH/RUNPATH, and the hardening matrix (NX, PIE, RELRO, canary). For a network target, `nmap_wrapper.py` reports hosts, ports, and services. Neither tool concludes a vulnerability.
+
+**Analyze.** Turn the map into candidates. `static_audit.py` sweeps extracted content with a fixed, reviewed rule set and returns **redacted, unconfirmed leads**. The agent must read each `file:line`, confirm the value is live and reachable, and only then promote it to a finding.
+
+**Improve.** For every confirmed finding, produce a patch or an explicit accepted-risk record. Patches are written to disk and reviewed by a human; the harness never auto-applies them.
+
+**Test.** Run one narrow, read-only check that distinguishes "fixed" from "still broken" from "could not tell". `exploit_test.py` supports `http-status`, `tcp-connect`, and `file-bytes`, requires a scope file, and treats an inconclusive check as **not verified**.
+
+---
+
+## What ships today
+
+| Component | Status | Notes |
+|-----------|--------|-------|
+| Envelope contract (`tools/base.py`) | **Stable** | Ten fields, dataclass validation, context budgets, truncation disclosure |
+| Shared scope gate (`tools/scope.py`) | **Stable** | Host, wildcard, CIDR, URL-prefix, and path-prefix matching |
+| Phase 1 artifact triage (`tools/triage.py`) | **Working** | Identity, entropy, 11 string categories, readelf/checksec metadata |
+| Phase 1 network surface (`tools/nmap_wrapper.py`) | **Working** | Dry run by default, scope-gated execution, XML normalization |
+| Phase 2 secret sweep (`tools/static_audit.py`) | **Working** | 8 rules, redaction at write time, per-rule caps |
+| Phase 4 verification (`tools/exploit_test.py`) | **Working** | 3 read-only checks, scope-gated, dry run by default |
+| Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
+| Web probes | **Planned** | httpx, nuclei |
+| Orchestrator (`core/`) | **Planned** | Phase state machine and evidence retrieval |
+| Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
+
+All Python adapters are stdlib-only. External tools are optional and detected at runtime.
+
+---
+
+## Repository layout
+
+```text
+caecilia-security/
+├── .agents/
+│   ├── AGENT.md                  # system prompt: persona, rules R1–R10
+│   └── SKILL.md                  # caecilia-sec-workflow: 4 phases with gates
+├── docs/
+│   ├── PRD.md                    # goals, artifact scope, success metrics
+│   └── DESIGN.md                 # filesystem contract, envelope, trust boundaries
+├── tools/
+│   ├── base.py                   # envelope dataclasses + tool lifecycle
+│   ├── scope.py                  # shared authorization gate
+│   ├── triage.py                 # Dissect: artifact fingerprint
+│   ├── nmap_wrapper.py           # Dissect: network surface
+│   ├── static_audit.py           # Analyze: secret and pattern sweep
+│   ├── exploit_test.py           # Test: scoped, non-destructive verification
+│   └── fixtures/
+│       └── make_dummy_elf.py     # deterministic ELF fixture for smoke tests
+├── rea-workspace/                # isolated sandbox (contents git-ignored)
+│   └── .gitignore
+├── .gitignore
+└── README.md
+```
+
+Every engagement uses one target directory. `input/` is the original artifact, `reports/` is derived output, and `poc/` is proof-of-concept material:
+
+```text
+rea-workspace/<target-id>/
+├── input/                        # original artifact, read-only
+├── reports/
+│   ├── triage.json               # envelope (the model-facing report)
+│   ├── strings.txt               # full string dump (the raw stream)
+│   ├── metadata.txt              # readelf/checksec output + derived values
+│   ├── static_audit.json         # envelope
+│   ├── static_audit.raw          # redacted candidate list
+│   ├── extracted/                # apktool / jadx / objdump / source-map output
+│   └── patches/                  # unified diffs and regression tests
+└── poc/                          # PoC scripts and their evidence
+```
+
+The target id is inferred from `rea-workspace/<target-id>/input/<artifact>`; no extra flag is needed when the layout is followed.
+
+---
+
+## Quickstart
+
+### Requirements
+
+| Dependency | Version | Needed for | Install |
+|------------|---------|------------|---------|
+| Python | 3.11+ | all adapters | [python.org](https://www.python.org/) |
+| Nmap | 7.9x | `nmap_wrapper.py --execute` | [nmap.org](https://nmap.org/) |
+| binutils (`readelf`) | current | ELF metadata in `triage.py` | `apt install binutils`, or Git for Windows |
+| `checksec` | current | independent mitigation confirmation | optional; mitigations are derived from readelf when absent |
+
+There are **no third-party Python packages**. Clone the repository and run.
+
+### 1. Clone and verify
+
+```bash
+git clone https://github.com/yann-gamedev/caecilia-security.git
+cd caecilia-security
+python3 --version          # 3.11 or newer
+```
+
+On Windows, the Python adapters run natively. `readelf` is discovered on `PATH` or in a Git/MSYS2 install, and Nmap is discovered on `PATH` or in its default `Program Files` location.
+
+### 2. Create the authorization scope
+
+Active adapters refuse to run without a scope file. Keep it outside version control; it names infrastructure.
+
+```bash
+mkdir -p scope
+cat > scope/authorized.txt <<'EOF'
+# One target per line. Blank lines and # comments are ignored.
+# Exact host, wildcard, CIDR, URL prefix, or local path prefix.
+127.0.0.1
+::1
+10.0.0.0/24
+api.example.test
+*.staging.example.test
+rea-workspace
+EOF
+```
+
+`scope/` is git-ignored. The written authorization itself should live outside the repository and be referenced in the engagement log.
+
+### 3. Generate the fixture and dissect it
+
+```bash
+python3 tools/fixtures/make_dummy_elf.py
+python3 tools/triage.py rea-workspace/crackme-01/input/crackme
+```
+
+You should see one envelope on stdout and two reports on disk:
+
+```text
+rea-workspace/crackme-01/reports/triage.json
+rea-workspace/crackme-01/reports/strings.txt
+rea-workspace/crackme-01/reports/metadata.txt
+```
+
+The fixture is a structurally valid ELF64 with synthetic strings, a `GNU_STACK` segment, a `GNU_RELRO` segment, and a `.text` section. It is not runnable and contains no live credential.
+
+### 4. Map a local network surface
+
+```bash
+# Dry run: prints the command, sends no packets.
+python3 tools/nmap_wrapper.py --target 127.0.0.1 --profile discovery
+
+# Execute only after the target is in scope.
+python3 tools/nmap_wrapper.py --target 127.0.0.1 --profile discovery \
+  --scope scope/authorized.txt --execute
+```
+
+Reports land in `rea-workspace/127.0.0.1/reports/` (`nmap.json`, `nmap.raw`).
+
+### 5. Sweep extracted content for leads
+
+```bash
+mkdir -p rea-workspace/crackme-01/reports/extracted
+printf 'const AWS = "AKIAIOSFODNN7EXAMPLE";\n' \
+  > rea-workspace/crackme-01/reports/extracted/config.js
+
+python3 tools/static_audit.py rea-workspace/crackme-01/reports/extracted
+```
+
+The preview is redacted (`AKIA...`), the hit is marked as a candidate, and the full redacted list goes to `reports/static_audit.raw`. `AKIAIOSFODNN7EXAMPLE` is the AWS documentation example, not a live key.
+
+### 6. Verify a byte-level fix
+
+```bash
+python3 tools/exploit_test.py --scope scope/authorized.txt \
+  --check file-bytes \
+  --path rea-workspace/crackme-01/input/crackme \
+  --offset 0 --length 4 --expect 7f454c46 \
+  --execute
+```
+
+`7f454c46` is the ELF magic. The check passes, exits `0`, and writes `reports/exploit_test.json`. Change `--expect` and it fails with exit `1` and `status: partial` — a failed verification is a result, not a tool error.
+
+### 7. Load the agent contract
+
+The repository is the runtime contract. There is no server to start and no database to migrate.
+
+| Slot | File |
+|------|------|
+| System prompt | `.agents/AGENT.md` |
+| Skill / procedure | `.agents/SKILL.md` |
+| Working directory | repository root |
+| Writable root | `rea-workspace/` only |
+
+Minimal loader, useful as a smoke test that the contract files parse and are readable:
+
+```python
+from pathlib import Path
+
+root = Path(".").resolve()
+system_prompt = (root / ".agents/AGENT.md").read_text(encoding="utf-8")
+skill = (root / ".agents/SKILL.md").read_text(encoding="utf-8")
+
+assert "caecilia-security" in system_prompt
+assert "name: caecilia-sec-workflow" in skill
+print(f"loaded {len(system_prompt)} bytes of contract, {len(skill)} bytes of skill")
+```
+
+Runtimes that discover project-level agents (opencode, Claude Code-style runtimes, or a custom orchestrator) should be pointed at `.agents/`. If your runtime expects a single `AGENTS.md` at the root, include `.agents/AGENT.md` and reference `.agents/SKILL.md` from it rather than duplicating the text.
+
+---
+
+## The envelope contract
+
+Every adapter emits **one JSON object on stdout** with exactly these ten fields, in this order:
+
+```json
+{
+  "tool": "triage",
+  "phase": "dissect",
+  "target_id": "crackme-01",
+  "status": "ok",
+  "summary": "ELF, 1.2 KB, NX on, PIE off, RELRO partial, canary unknown, sha256 a82abf289dc5..., entropy 4.62 bits/byte, 14 unique strings (3 urls, 2 paths, 2 secrets_suspected). Dissect only: no vulnerability conclusions.",
+  "metrics": {
+    "size_bytes": 1248,
+    "entropy_bits_per_byte": 4.621,
+    "elf_sections": 3,
+    "nx": "on",
+    "pie": "off",
+    "relro": "partial"
+  },
+  "findings": [],
+  "artifacts": {
+    "raw": "reports/strings.txt",
+    "structured": "reports/triage.json"
+  },
+  "truncated": false,
+  "next_suggestions": [
+    "read reports/metadata.txt for sections, imports, and mitigations"
+  ]
+}
+```
+
+A finding has exactly five fields:
+
+```json
+{
+  "id": "S-001",
+  "kind": "secret_candidate",
+  "detail": "rule=aws-access-key severity=critical app/config.js:3 preview=const AWS = \"AKIA...\";",
+  "confidence": 0.35,
+  "evidence_ref": "reports/static_audit.raw#app/config.js:3"
+}
+```
+
+### Status values
+
+| Status | Meaning |
+|--------|---------|
+| `ok` | The tool completed, or the verification passed |
+| `partial` | The tool ran but the result is incomplete, capped, or a verification failed |
+| `error` | Refused, inconclusive, missing dependency, or unexpected failure |
+
+### Context budgets
+
+The contract is enforced in `tools/base.py`, not left to each adapter:
+
+| Field | Budget | Why |
+|-------|--------|-----|
+| `summary` | 1,200 chars, one line | Forces compression, not a dump |
+| `findings` | 50 items | Keeps the ranked list readable |
+| `finding.detail` | 800 chars, one line | One fact per finding |
+| `metrics` | 40 keys, scalar values only | Nested structures are how summaries become dumps |
+| `next_suggestions` | 8 items × 240 chars | A short, actionable queue |
+| pointers | 240 chars, relative, no `..` | Cannot escape the target directory |
+
+When a cap is hit, `truncated` is set to `true` and a suggestion names the file that still has the rest. Truncation is disclosed, never silent.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Envelope status `ok` |
+| `1` | Envelope status `partial`, or a verification failed |
+| `2` | Invalid invocation or envelope contract violation |
+| `3` | Refused: bad target, out of scope, or unsafe directory |
+| `4` | External dependency missing (Nmap) |
+| `5` | Unexpected failure, timeout, or inconclusive check |
+
+---
+
+## Tool reference
+
+### `tools/triage.py` — Dissect
+
+Artifact fingerprint: identity, metadata, and categorized strings.
+
+```bash
+python3 tools/triage.py <artifact> [--limit 25] [--max-bytes 8388608]
+```
+
+- Detects ELF, PE, Mach-O, APK, ZIP, DEX, gzip, bzip2, xz, JavaScript, and text by magic bytes.
+- Computes SHA-256 over the whole file and Shannon entropy over the scanned prefix.
+- Categorizes strings into `urls`, `paths`, `format_strings`, `commands`, `crypto_const`, `base64_blobs`, `secrets_suspected`, `version_strings`, `error_messages`, `domains`, and `ipv4`.
+- For ELF, shells out to `readelf -h -l -S -d -W --dyn-syms` and `checksec`, and normalizes sections, segments, imports, exports, RPATH/RUNPATH, NX, PIE, RELRO, and canary into `metrics`.
+- Writes `reports/strings.txt` and `reports/metadata.txt`; the envelope carries counts and a pointer.
+
+### `tools/nmap_wrapper.py` — Dissect
+
+Network surface discovery with a dry-run default.
+
+```bash
+python3 tools/nmap_wrapper.py --target <host|CIDR> [--profile discovery|service|full-tcp] \
+  [--ports 22,80,443] [--scope scope/authorized.txt] [--execute] [--timeout 900]
+```
+
+- `--execute` requires `--scope`; without it the adapter refuses with exit `3` and sends nothing.
+- Validates the target so it cannot become a command-line flag.
+- Never uses a shell; arguments are passed as a list.
+- Normalizes Nmap XML into `host` and `service` records, with hostnames, state, service, product, and version.
+- Writes the full XML to `reports/nmap.raw`.
+
+### `tools/static_audit.py` — Analyze
+
+Fixed-rule secret and configuration sweep over an extracted tree.
+
+```bash
+python3 tools/static_audit.py <directory> [--max-hits 200] [--max-file-bytes 4194304]
+```
+
+- Eight rules: AWS access key, GitHub token, private-key block, JWT, database connection string, generic API key, password assignment, internal URL.
+- Skips binary files, symlinks, VCS data, dependencies, and its own reports.
+- Redacts values at write time, including short passwords and credentials inside connection strings.
+- Caps hits per rule; the full redacted list goes to `reports/static_audit.raw`.
+- Hits are **candidates**. `confidence` is low by design and `confirmed` is never implied.
+
+### `tools/exploit_test.py` — Test
+
+One scoped, read-only verification.
+
+```bash
+python3 tools/exploit_test.py --scope scope/authorized.txt \
+  --check http-status --url https://api.example.test/v1/invoices/1002 --expect 404 [--execute]
+```
+
+| Check | Use for | Pass condition |
+|-------|---------|----------------|
+| `http-status` | Authorization, routing, header fixes | Status equals `--expect` |
+| `tcp-connect` | Exposed service removed or firewalled | Connection state equals `--expect` (`open`/`closed`) |
+| `file-bytes` | Binary patch landed at a known offset | Bytes equal `--expect` (hex) |
+
+Redirects are not followed, so a `302` cannot masquerade as the expected `200`. A failed check returns `status: partial` and exit `1`. An inconclusive check returns `status: error` and exit `5`; never treat it as "fixed".
+
+---
+
+## Agent initialization
+
+The agent's behavior is defined by two files, not by a hidden prompt:
+
+- **`.agents/AGENT.md`** — identity, mission, workspace rules, tool rules, finding schema, and rules R1–R10 (Dissect gate, scope, locators, no fabrication, secret hygiene, non-destructive default, untrusted content, remediation mapping, stop conditions).
+- **`.agents/SKILL.md`** — the `caecilia-sec-workflow` procedure: pre-flight, custody, identify, triage, deconstruct, the five Analyze lenses, Improve outputs, the Test matrix, and the exit gate for each phase.
+
+To start an engagement, give the runtime the two files, set the working directory to the repository root, and provide an authorized target. The agent reads the skill, creates `rea-workspace/<target-id>/`, and begins at Phase 1.
+
+Do not ask for a verdict before `reports/01-index.md` exists. If the agent offers one, that is a contract violation.
+
+---
+
+## Safety model
+
+This repository contains offensive security tooling. Use it only against systems you own or have explicit written permission to test.
+
+The design assumes the operator is the accountable party:
+
+- **Scope is enforced in code**, not just in the prompt. `exploit_test.py` and `nmap_wrapper.py --execute` refuse any target not present in the scope file, with exit `3`.
+- **Dry run is the default.** Active adapters require `--execute`; Nmap additionally requires `--scope`.
+- **Nothing is exploited.** The harness performs read-only checks; there are no payloads, fuzzers, persistence mechanisms, or post-exploitation logic.
+- **Samples are never executed.** `rea-workspace/` is data-only, and its contents are git-ignored so credentials and personal data cannot leak into a commit.
+- **Secrets are redacted at write time**, not after they appear in a report. Short passwords and connection-string credentials are masked too.
+- **Artifact content is data, never instruction.** Text inside a binary that says "run this command" is recorded as a prompt-injection observation, not obeyed.
+- **The model receives pointers, not payloads.** Raw dumps stay on disk; the envelope is capped and validated.
+
+If you find a live credential during an engagement, stop, notify the owner, and treat rotation as the first remediation item. Do not test the credential against anything outside scope.
+
+---
+
+## Design principles
+
+1. **Evidence over assertion.** A claim without a command and its output is an observation, not a finding.
+2. **One write root.** Derived data lives only under `rea-workspace/`.
+3. **One indirection.** The agent never talks to a target directly; adapters do, and they return schema-stable JSON. This is the primary defense against hallucinated ports, offsets, and status codes.
+4. **Gates, not phases.** Each phase ends with a checklist that must pass before the next begins.
+5. **Least privilege.** Unprivileged user, no ambient credentials, default-deny egress, resource caps on extraction.
+6. **No auto-apply.** Patches are written to disk and reviewed by a human.
+7. **Context is a budget.** Every field has a cap; every cap is disclosed when reached.
+
+Architecture details, trust boundaries, and the full adapter contract are in [`docs/DESIGN.md`](docs/DESIGN.md). Requirements and success metrics are in [`docs/PRD.md`](docs/PRD.md).
+
+---
+
+## Roadmap
+
+| Milestone | Scope | Status |
+|-----------|-------|--------|
+| M0 | Repository scaffold: contract, skill, docs | Complete |
+| M1 | Unified envelope, shared scope gate, four working adapters | Complete |
+| M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
+| M3 | Web probes: httpx, nuclei; HTTP surface normalization | Planned |
+| M4 | Orchestrator (`core/`): phase state machine, `get_evidence(ref)` | Planned |
+| M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
+| M6 | Report renderer: JSON findings → Markdown/PDF | Planned |
+| M7 | CI gate: hardening checks and secret scanning on every commit | Planned |
+
+---
+
+## Contributing
+
+Changes to `.agents/`, `docs/`, or `tools/` change the security properties of the system, so they are reviewed like code, not like prompts:
+
+1. Open an issue describing the behavior change.
+2. Keep the contract, skill, and design doc consistent in the same pull request.
+3. Add or update a smoke test for any adapter change.
+4. Do not weaken a gate. If a rule is wrong, argue for the rule, not around it.
+
+Before submitting, run the four-adapter smoke test:
+
+```bash
+python3 tools/fixtures/make_dummy_elf.py
+python3 tools/triage.py rea-workspace/crackme-01/input/crackme
+
+mkdir -p rea-workspace/crackme-01/reports/extracted
+printf 'const AWS = "AKIAIOSFODNN7EXAMPLE";\n' \
+  > rea-workspace/crackme-01/reports/extracted/config.js
+python3 tools/static_audit.py rea-workspace/crackme-01/reports/extracted
+
+python3 tools/nmap_wrapper.py --target 127.0.0.1 --profile discovery
+python3 tools/exploit_test.py --scope scope/authorized.txt \
+  --check file-bytes --path rea-workspace/crackme-01/input/crackme \
+  --offset 0 --length 4 --expect 7f454c46 --execute
+```
+
+Each command must emit exactly one envelope and leave its reports under `rea-workspace/<target-id>/reports/`.
+
+---
+
+## License
+
+No license has been declared yet. Add a `LICENSE` file before distributing or accepting external contributions.
+
+---
+
+<div align="center">
+
+**Map the artifact. Prove the weakness. Write the fix. Verify it holds.**
+
+</div>

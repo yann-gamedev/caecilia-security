@@ -1,0 +1,7 @@
+# Extracted artifacts stay on the analyst's machine.
+#
+# Everything under rea-workspace/ is derived from a target and routinely
+# contains credentials, personal data, or malicious code. Ignore the contents
+# by default and promote a specific file only after review and redaction.
+*
+!.gitignore

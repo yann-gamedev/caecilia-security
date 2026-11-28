@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Engagement-specific authorization files name client infrastructure.
+scope/
+
+# Tool output written outside an engagement directory.
+rea-workspace/tool-output/
+
+# Third-party skill bundles dropped in by a runtime. Kept on disk, not tracked:
+# they belong to other projects and carry their own licenses.
+.agents/skills/
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
