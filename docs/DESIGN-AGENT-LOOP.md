@@ -33,9 +33,10 @@ flowchart LR
 | 3 | Read envelopes | `<run>/*/reports/{triage,static_audit}.json`, `contained()` + `read_json` 1 MiB cap | no `static_audit.json`, symlink, oversize |
 | 4a | Attach source | every text file under the audited root (run-local `audit-input/` for a file target, else `input/`/dir) with ≤500 lines and ≤256 KiB, max 20 files / 1 MiB total, as `<file path="…">` | binary, oversized or over budget files are skipped and counted |
 | 4b | Evidence | per unique `static_audit` ref `reports/static_audit.raw#<file>:<line>` ±10 numbered lines from that source; otherwise fall back to `core.workflow.evidence` (report context) pinned to this run, max 50 | prompt > 2 MiB; unreadable ref becomes `[evidence unavailable: …]` |
-| 5 | Call LLM | `mock_llm` (default) or `live_llm` (`--live`), both `str -> str` | live: missing key, HTTP error, timeout 600 s, unexpected body |
-| 5b | Archive raw | reply written to `<run>/<id>/reports/submissions/llm-<uuid>/llm_raw.txt` **before** parsing, `open("xb")`, never overwritten | parse failure message names the file |
-| 6 | Parse | strict four-tag grammar, §3 | any grammar violation; **nothing is submitted** |
+| 4c | Context | prompt states `Current Server Time: <UTC ISO-8601>` and patch rules: `git apply`-able unified diff with `--- a/<path>` / `+++ b/<path>`, or whole changed functions under `// file: <path>` | — |
+| 5 | Call LLM | `mock_llm` (default) or `live_llm` (`--live`), both `messages -> str` (OpenAI chat list) | live: missing key, 4xx, timeout 600 s, unexpected body; 429/5xx/connection errors retried after 2, 4, 8 s, then fail |
+| 5b | Archive raw | every reply written to `<run>/<id>/reports/submissions/llm-<uuid>/llm_raw.txt` **before** parsing, `open("xb")`, never overwritten | parse failure message names the last file |
+| 6 | Parse | strict four-tag grammar, §3; on error the rejected reply plus the parser error go back as the next turn, max 2 corrections (3 replies) | still invalid after 3 replies; **nothing is submitted** |
 | 7 | Submit | write to a temp dir (`open("x")`), `submit-improve`, then `submit-test` | CLI gate/size/duplicate rejection |
 
 `target-id` is computed with the CLI's own `_default_target_id` and passed
@@ -102,10 +103,11 @@ Rejection is all-or-nothing: an invalid response leaves the run at
 |---|---|---|
 | Large sources not attached | Files >500 lines get only ±10-line evidence around lexical hits; logic bugs there stay invisible | Chunk by function, or raise limits per engagement |
 | Directory targets read live `input/` | Source in the prompt may differ from what was audited if `input/` changes mid-run | Copy directory input into the run like file input |
-| Single attempt, no retry | One bad response ends the run at `completed` | Retry loop on `ValueError` from the parser, same run id |
+| Self-correction fixes format only | Corrections are asked for on grammar errors, not on wrong content; each correction resends the whole prompt (cost ×N) | Content checks (e.g. `git apply --check`) as a further correction trigger |
+| Patch format is requested, not enforced | A header-less diff still parses and is submitted | Validate `--- a/` / `+++ b/` headers in `parse_response` if the model drifts |
 | Raw reply outside the ledger | `llm_raw.txt` is a file, not hashed/recorded in `ledger.json` | Add a `response` role to `submit-improve` if audit needs it |
 | `.env` parser is minimal | `KEY=VALUE` lines, `#` comments, outer quotes stripped; no `export`, no multiline | Swap for a real dotenv reader if configs grow |
-| No retry/backoff on HTTP 429/5xx | Transient API errors fail the run (run stays `completed`) | Bounded retry in `live_llm` |
+| Fixed backoff schedule | `Retry-After` is ignored; worst case adds 14 s plus 4 × 600 s timeouts | Honour `Retry-After` if the gateway sends long ones |
 | One analysis for all findings | Multi-finding targets share one patch | One prompt per finding once the context is per-finding |
 
 ## 6. Usage
