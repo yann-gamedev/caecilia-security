@@ -113,7 +113,7 @@ A phase is complete only when its gate passes. A conclusion that skips a gate is
 | Deep native/mobile parsers | **Planned** | radare2, Ghidra headless, JADX, apktool |
 | Read-only HTTP metadata | **Planned** | Scope-gated httpx; no generic active template scanner |
 | Orchestrator state machine (`core/`) | **Working** | Dissect gates Analyze; Improve/Test results ingested via `submit-improve`/`submit-test`, never executed |
-| Test sandbox (`sandbox/`) | **Planned** | Container/VM definitions for Phase 4 |
+| Test sandbox (`sandbox/`) | **In progress** | [M5 design](docs/DESIGN-SANDBOX.md), minimal runner image, prepare-only `python -m core.sandbox`; no automatic execution |
 
 All Python adapters are stdlib-only. External tools are optional and detected at runtime.
 
@@ -620,7 +620,7 @@ Architecture details, trust boundaries, and the full adapter contract are in [`d
 | M2 | Deep parsers: radare2, Ghidra headless, JADX, apktool | Planned |
 | M3 | Scope-gated HTTP metadata; passive/offline wrappers from detailed roadmap | Planned |
 | M4 | Orchestrator (`core/`): phase state machine, evidence drill-down, preserved run history | Completed — four-phase ledger: Dissect/Analyze gates, bounded `get-evidence`, Improve/Test ingest (no auto-execution) |
-| M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | Planned |
+| M5 | Test sandbox (`sandbox/`): container/VM definitions, loopback-only | In progress — image/wrapper and reviewed-script preparation; runtime validation pending |
 | M6 | Report renderer: JSON findings → Markdown/PDF | Planned |
 | M7 | CI gate: hardening checks and secret scanning on every commit | Planned |
 

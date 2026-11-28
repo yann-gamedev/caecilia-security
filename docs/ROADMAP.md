@@ -96,6 +96,16 @@ histori. Prefix scan tak lengkap memblokir gate. `--artifact` memilih ID triage
 majemuk dalam run yang sama; selector JSON lama bertitik tetap didukung. Detail
 pemulihan stale lock dan batas containment: README, State Ledger.
 
+### M5 — In progress: Test sandbox (`sandbox/`)
+
+Fondasi tersedia: [DESIGN-SANDBOX.md](DESIGN-SANDBOX.md), image runner minimal
+Python/GCC/Node, wrapper observasi terbatas, dan `python -m core.sandbox` untuk
+menyiapkan `run_sandbox.sh` dari PoC terarsip. Network none (loopback kontainer
+saja), bind read-only, non-root, resource cap, timeout 20 s + watchdog host 30 s.
+Tidak ada `docker run` otomatis, perubahan ledger/verdict, atau eksekusi PoC/patch.
+Build dan enforcement runtime Docker/Podman **belum diuji**; M5 belum complete.
+Rencana validasi patch dan gate kontrol benign ada di dokumen desain.
+
 ## 4. Syarat penerimaan setiap wrapper
 
 1. Turunkan dari `BaseSecurityTool`; sepuluh field envelope dan lima field
