@@ -69,6 +69,48 @@ class ReportTests(unittest.TestCase):
                     generate(workspace, "target-01", run_id)
                 self.assertEqual(ledger_path.read_bytes(), before)
 
+    def test_runtime_verification_is_recomputed_from_paired_logs(self):
+        import hashlib
+        from core.runtime import submit, SCHEMA
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            workspace, ledger_path, run = self.analyze(root)
+            report, patch, poc = root / "analysis.md", root / "patch.txt", root / "poc.py"
+            report.write_text("claim")
+            patch.write_bytes(b"patch")
+            poc.write_bytes(b"poc")
+            with RunLedger(workspace, "target-01", run["run_id"]) as ledger:
+                ledger.submit("improve", {"report": report, "patch": patch})
+            with RunLedger(workspace, "target-01", run["run_id"]) as ledger:
+                ledger.submit("test", {"poc": poc}, "confirmed")
+                tool = ledger.run["phases"][0]["tools"][0]
+                original_hash = json.loads((ledger.workspace / tool["target_id"] / "reports/triage.json").read_text())["metrics"]["sha256"]
+            common = {"schema": SCHEMA, "target_id": "target-01", "run_id": run["run_id"],
+                      "poc_sha256": hashlib.sha256(b"poc").hexdigest(),
+                      "patch_sha256": hashlib.sha256(b"patch").hexdigest(),
+                      "test_case_id": "case-1", "expected": {"exploit_exit_code": 42}}
+            original = {**common, "variant": "original", "target_sha256": original_hash,
+                        "observation": {"outcome": "exit", "exit_code": 42, "signal": None, "completed": True}}
+            patched = {**common, "variant": "patched", "target_sha256": "a" * 64,
+                       "observation": {"outcome": "exit", "exit_code": 0, "signal": None, "completed": True}}
+            before, after = root / "original.json", root / "patched.json"
+            before.write_text(json.dumps(original))
+            after.write_text(json.dumps(patched))
+            submit(workspace, "target-01", run["run_id"], before, after)
+            output = generate(workspace, "target-01", run["run_id"])
+            self.assertIn("**verified**", output.read_text(encoding="utf-8"))
+            output.unlink()
+            patched["observation"]["exit_code"] = 42
+            after.write_text(json.dumps(patched))
+            submit(workspace, "target-01", run["run_id"], before, after)
+            # Forging only cached status fields cannot override failed differential.
+            data = json.loads(ledger_path.read_text())
+            latest = data["runs"][0]["runtime_submissions"][-1]
+            latest.update(verification_status="verified", differential_satisfied=True)
+            ledger_path.write_text(json.dumps(data))
+            output = generate(workspace, "target-01", run["run_id"])
+            self.assertIn("**needs_validation**", output.read_text(encoding="utf-8"))
+
     def test_rejects_unknown_run_incomplete_and_tampered_artifacts(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

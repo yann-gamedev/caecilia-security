@@ -63,7 +63,10 @@ def atomic_json(path, value):
 
 class RunLedger:
     """Dissect must pass completely before Analyze starts. No auto Improve/Test."""
-    def __init__(self, workspace, target_id, run_id=None):
+    def __init__(self, workspace, target_id, run_id=None, run_mode="live"):
+        if run_mode not in {"mock", "live"}:
+            raise ValueError("run_mode must be mock or live")
+        self.run_mode = run_mode
         self.selected_run_id = run_id
         self.target_id = target_id
         self.target = contained(workspace, target_id)
@@ -95,7 +98,8 @@ class RunLedger:
             run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8]
             self.workspace = contained(self.target, "runs/" + run_id)
             self.workspace.mkdir(parents=True, exist_ok=False)
-            self.run = {"run_id": run_id, "started_utc": utc_now(),
+            self.run = {"run_id": run_id, "run_mode": self.run_mode,
+                        "verification_status": "needs_validation", "started_utc": utc_now(),
                         "workspace": "runs/" + run_id, "state": "pending", "phases": []}
             self.data["runs"].append(self.run)
             self.save()
@@ -120,8 +124,13 @@ class RunLedger:
         if ([p["phase"] for p in self.run["phases"]] != expected_phases
                 or any(p["status"] != "ok" for p in self.run["phases"])):
             raise ValueError("prior phases must be complete and successful")
-        if phase == "test" and verdict not in {"confirmed", "disproved"}:
-            raise ValueError("test verdict must be confirmed or disproved")
+        if phase == "test":
+            mock = self.run.get("run_mode") == "mock"
+            if mock and verdict in {"confirmed", "disproved"}:
+                verdict = "mock_" + verdict
+            allowed = {"mock_confirmed", "mock_disproved"} if mock else {"confirmed", "disproved"}
+            if verdict not in allowed:
+                raise ValueError("test verdict incompatible with run_mode")
         roles = {"report", "patch"} if phase == "improve" else {"poc"}
         if set(files) != roles:
             raise ValueError("missing or unexpected submission artifacts")
@@ -156,7 +165,8 @@ class RunLedger:
                  "finished_utc": utc_now(), "basis": "submitter_artifacts_ingested",
                  "executed_by_cli": False, "artifacts": pointers}
         if phase == "test":
-            entry.update(verdict=verdict, verdict_source="submitter_assertion",
+            entry.update(verdict=verdict, verdict_source=("mock_assertion" if self.run.get("run_mode") == "mock"
+                                                       else "submitter_assertion"),
                          verdict_scope="original_finding_not_patch_validation")
         self.run["phases"].append(entry)
         self.run["state"] = phase + "_complete"

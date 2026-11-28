@@ -22,7 +22,7 @@ M4 `test_complete` continues to mean artifacts ingested, not exploit confirmed.
    as privileged host access; do not run untrusted containers on a shared host.
 5. Container produces an observation, not a finding verdict. Analyst correlates
    bounded output, exit status, image ID, input/PoC hashes and positive/negative
-   controls before accepting a result. Runtime result ingestion is a later M5 step.
+   controls before accepting a result. Paired result ingestion is now explicit via `submit-runtime`; see the runtime contract.
 
 Containers share the VM kernel: **not a VM-grade barrier against hostile malware**.
 Keep kernel/runtime patched and default seccomp/LSM profiles enabled. If any required
@@ -109,6 +109,12 @@ paths need a separate reviewed submission, never edit archived evidence silently
 Use native tools from PATH; copy fixtures to `/scratch` if a build writes next to
 source. Never enable network to install Node packages; add reviewed dependencies to
 a separate trusted image ahead of time if needed.
+
+Runtime differential context mode is now available in the runner; see
+[DESIGN-RUNTIME.md](DESIGN-RUNTIME.md). Rebuild the trusted image and regenerate
+old scripts before using it. `docker create` output is suppressed so stdout contains
+only the observation JSON; collector metadata remains on stderr. No container or
+patch execution is automatic.
 
 ## 4. Observation semantics and limits
 

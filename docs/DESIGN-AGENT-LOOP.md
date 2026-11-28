@@ -62,7 +62,8 @@ Rules, all enforced before any file is written:
 2. `re.fullmatch` over `\s*<analysis>(.*?)</analysis>\s*<patch>…<verdict>(.*?)</verdict>\s*`
    with `re.S`: preamble, trailing chatter, wrong order or missing blocks all fail.
 3. `analysis`, `patch`, `poc` must be non-empty after stripping whitespace.
-4. `verdict` must be exactly `confirmed` or `disproved`.
+4. Live `verdict` must be `confirmed` or `disproved`; mock assertions are stored as
+   `mock_confirmed` / `mock_disproved` by parser and CLI ledger gate.
 5. A block wrapped entirely in one Markdown fence (` ```lang … ``` `) in `patch`
    or `poc` is unwrapped once. LLMs do this habitually; no other rewriting.
 6. No XML parser: the content is code and Markdown, not well-formed XML
@@ -81,19 +82,23 @@ Rejection is all-or-nothing: an invalid response leaves the run at
 - **Envelopes are untrusted.** Finding snippets and file names come from the
   target. In the prompt, `<` is escaped as `\u003c` (still valid JSON), so target
   text can't close the `<untrusted_envelope>` wrapper or forge tags.
-- **Source stays verbatim.** `<file>` and `<evidence>` keep code byte-for-byte
-  (`#include <stdio.h>`, `a<b`) so a patch can quote it. Only reserved structure
-  tags (`analysis`, `patch`, `poc`, `verdict`, `evidence`, `file`,
-  `untrusted_envelope`) become `&lt;name`, so target text can't close a wrapper or
-  forge a reply block. Non-printable characters are shown as `\xNN` escapes.
-- **What leaves the machine (`--live`).** Owner-authorized (PRD: own code only):
-  contract files, envelopes and **unredacted source**, including hardcoded secrets
-  such as target-01's dummy password, go to the configured gateway (default
-  `api.tokenflow.id`, which forwards to the model provider). Raw reports and
-  binaries stay local. The key is read from `CAECILIA_API_KEY` (process env, else
-  the git-ignored repo-root `.env`) and sent only as the `Authorization` header;
-  it is never logged or archived. Do not use `--live` on
-  third-party or customer code without that owner's consent.
+- **Source privacy gate.** `--live` requires `--allow-source-upload` before any
+  run is created or API config read. `run(..., run_mode="live")` enforces consent too.
+  Source lines marked secret/credential by `static_audit.json` locators are replaced
+  in prompt memory with `/* <REDACTED BY CAECILIA GATE> */`. Local secret rules also
+  rescan full attached text to cover capped findings and multiline private keys.
+  Source excerpts use the same mask; unusable secret locators fail closed. Original
+  files remain unchanged. Redaction is best-effort, not comprehensive secret discovery.
+- **Structure escaping.** Reserved prompt tags become `&lt;name`; ordinary code
+  remains intact except masked credential lines. Never reconstruct masked values.
+- **What leaves the machine (`--live --allow-source-upload`).** Contracts, envelopes,
+  and redacted source/evidence go to the configured gateway (default `api.tokenflow.id`).
+  Raw binaries stay local. Permission is required even after redaction: sensitive
+  data may not match any rule. API key comes from process env or ignored `.env` and
+  is sent only as Authorization. No live API calls are needed for regression tests.
+- **Run provenance.** New ledgers record `run_mode` (`mock` or `live`) at creation.
+  Mock parser/ledger normalize assertions to `mock_confirmed` / `mock_disproved`;
+  old unlabeled runs are never assumed live or retroactively relabeled.
 - **Live replies.** `finish_reason` other than `stop` (e.g. `length`) is appended
   to the archived reply, so the strict parser rejects it visibly.
 
@@ -113,7 +118,7 @@ Rejection is all-or-nothing: an invalid response leaves the run at
 ## 6. Usage
 
 ```bash
-python3 core/agent_loop.py <target> [--workspace rea-workspace] [--target-id ID] [--live]
+python3 core/agent_loop.py <target> [--workspace rea-workspace] [--target-id ID] [--live --allow-source-upload]
 ```
 
 `<target>` is a file, a directory, or a bare engagement id under
@@ -121,8 +126,8 @@ python3 core/agent_loop.py <target> [--workspace rea-workspace] [--target-id ID]
 
 | Mode | LLM | Network | Requires |
 |---|---|---|---|
-| default | `mock_llm`: fixed MOCK reply, verdict `confirmed` | none | — |
-| `--live` | `live_llm`: `POST {CAECILIA_API_BASE}/chat/completions`, model `CAECILIA_API_MODEL`, single user message, `max_tokens` 65536, non-streaming | yes | `CAECILIA_API_KEY` set; checked before any run is created |
+| default | `mock_llm`: fixed MOCK reply, verdict `mock_confirmed` | none | — |
+| `--live --allow-source-upload` | `live_llm`: `POST {CAECILIA_API_BASE}/chat/completions`, model `CAECILIA_API_MODEL`, single user message, `max_tokens` 65536, non-streaming | yes | `CAECILIA_API_KEY` set; checked before any run is created |
 
 Live config: `cp .env.example .env`, then fill `CAECILIA_API_KEY`. Defaults are
 `CAECILIA_API_BASE=https://api.tokenflow.id/v1` and

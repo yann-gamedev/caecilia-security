@@ -17,9 +17,9 @@
 
 `caecilia-security` is not another scanner, and it is not a chat prompt that guesses at vulnerabilities. It is a repository-shaped agent runtime: a strict operating contract, a four-phase workflow with hard evidence gates, a data-only reverse-engineering workspace, and a small set of deterministic adapters that return machine-parseable JSON.
 
-The workflow is designed to keep claims tied to artifacts and locators. **Current scope:** deterministic scanners produce candidates; the AI proposes analysis, patches, and PoCs. The CLI archives those proposals but does not execute them or independently confirm an AI verdict. Sandbox execution is a separate, human-reviewed step; trusted runtime-result ingestion and automatic patch validation remain future work.
+The workflow is designed to keep claims tied to artifacts and locators. **Current scope:** deterministic scanners produce candidates; the AI proposes analysis, patches, and PoCs. The CLI archives those proposals but does not execute them or independently confirm an AI verdict. Sandbox execution is a separate, human-reviewed step. `submit-runtime` checks paired analyst logs against a strict differential contract; it does not authenticate log origin or build/apply patches automatically.
 
-**Foundation release preparation:** Python stdlib-only core, a ten-field JSON envelope, bounded evidence access, parser self-correction, manual sandbox plans, consolidated Markdown reports, and a High/Critical CI gate. See [coverage and limits](docs/ROADMAP.md) before using it in a security decision.
+**1.0.0-beta — foundation release preparation:** Python stdlib-only core, a ten-field JSON envelope, bounded evidence access, parser self-correction, manual sandbox plans, consolidated Markdown reports, and a High/Critical CI gate. See [coverage and limits](docs/ROADMAP.md) before using it in a security decision.
 
 ```text
 artifact bytes ──► structural map ──► reachable surface ──► weakness ──► fix ──► proof
@@ -63,7 +63,7 @@ The central design decision is one sentence:
 
 > **Use bounded evidence, explicit provenance, and human review instead of unsupported confidence.**
 
-Tools do the deterministic work: parse, hash, extract, score, cap. Adapters return compact envelopes and pointers for evidence drill-down. **The optional live agent loop also attaches source files and evidence to the configured LLM provider.** Review source disclosure and API costs before enabling `--live`; do not assume scanner redaction sanitizes attached source.
+Tools do the deterministic work: parse, hash, extract, score, cap. Adapters return compact envelopes and pointers for evidence drill-down. **The optional live agent loop attaches source files and evidence to the configured LLM provider only with `--live --allow-source-upload`.** Secret/credential lines identified by the audit envelope or local rules are masked in memory before upload. Redaction is best-effort, not a guarantee that all sensitive data is detected; review disclosure and API costs before opting in.
 
 ---
 
@@ -130,9 +130,24 @@ python caecilia.py generate-report target-01-c-overflow --run RUN_ID --workspace
 Requires a recorded run with successful Dissect/Analyze; Improve/Test are included
 when present. Writes `rea-workspace/<target-id>/final_report_<run-id>.md` without
 overwriting existing output. AI analysis is displayed as inert literal Markdown;
-submitted verdicts remain claims, effective verification status `needs_validation`.
+submitted verdicts remain claims. Effective status is `needs_validation` unless a live
+run has valid paired differential runtime logs (not cryptographic attestation).
 Reports can contain sensitive AI text: review/redact before sharing.
 [Renderer design](docs/DESIGN-RENDERER.md).
+
+Ingest reviewed differential sandbox logs (never starts a container):
+
+```bash
+python caecilia.py submit-runtime TARGET_ID --run RUN_ID \
+  --original-log original.json --patched-log patched.json
+```
+
+Both logs must use [`caecilia.runtime/1`](docs/DESIGN-RUNTIME.md), bind the same
+archived PoC/patch and test oracle, and identify distinct original/patched targets.
+Only original-trigger plus patched-clean evidence in a `live` run permits `verified`.
+Mock/legacy runs, incomplete observations, timeout/OOM, or failed differential stay
+`needs_validation`; malformed/mismatched logs are rejected without changing history.
+Reports distinguish analyst-submitted evidence from attested execution.
 
 Offline CI gate: `python tools/ci_gate.py .` scans Git HEAD; `python tools/ci_gate.py --staged`
 checks staged blobs without committing. Install local opt-in protection with

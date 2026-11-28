@@ -1,14 +1,26 @@
 # Changelog
 
 Notable changes to caecilia-security. This project uses semantic versioning for
-published releases; the v1.0.0 entry below is prepared release notes, not proof that
+published releases; the v1.0.0-beta entry below is prepared release notes, not proof that
 a Git tag or GitHub release has already been published.
 
-## [1.0.0] — Foundation & AI Agent Loop (prepared)
+## [1.0.0-beta] — Foundation & AI Agent Loop (prepared)
 
 First foundation release: evidence-first security workflows, deterministic adapters,
 reviewable AI proposals, and offline repository gates. MIT licensed; Python 3.11+
 stdlib-only core. GitHub CI targets Python 3.12 on Linux.
+
+### Beta trust-boundary fixes
+
+- Explicit `run_mode` provenance on new runs; mock verdicts use `mock_confirmed` /
+  `mock_disproved`, never production-shaped confirmations. Legacy unlabeled runs
+  remain unverified and are not retroactively relabeled.
+- Live source upload requires `--allow-source-upload`; secret/credential source
+  lines are masked in-memory using envelope locators plus local scanner rules.
+- `submit-runtime` ingests paired analyst logs with strict artifact identities and
+  a differential oracle. Only a live run satisfying the complete original-trigger /
+  patched-clean contract can receive `verified`; incomplete tests stay
+  `needs_validation`. Analyst logs are evidence, not cryptographic attestations.
 
 ### Added
 
@@ -39,12 +51,13 @@ stdlib-only core. GitHub CI targets Python 3.12 on Linux.
 
 ### Security boundaries and known limits
 
-- AI verdicts are submitter assertions, not independent verification. Effective
-  report status remains `needs_validation` without trusted runtime ingestion.
+- AI verdicts are submitter assertions, not independent verification. Mock and
+  legacy runs cannot become verified; live runs require complete differential logs.
 - The CLI never automatically applies patches or executes PoCs/containers.
-  Automatic patch validation and sandbox-result ingestion are not part of v1.0.0.
-- Live mode sends attached unredacted source to the configured provider. Owner
-  permission, provider review, and API credentials/cost management are required.
+  Runtime ingestion checks analyst-provided evidence but cannot prove logs were not
+  fabricated. Automatic patch builds and cryptographic attestation remain deferred.
+- Live mode requires explicit upload consent. Secret redaction is best-effort;
+  owner permission, provider review, and API credentials/cost management are required.
 - CI detects configured patterns, not every secret: generic API-key/password rules
   currently have Medium severity and are nonblocking; binary content is skipped.
   Hooks are bypassable; protected-branch required checks need maintainer setup.
@@ -60,4 +73,4 @@ Local regression suite and CI-gate results are recorded in the release-preparati
 commit's maintainer report. GitHub Actions status is visible on the repository's
 Actions tab; local tests alone do not establish remote CI success.
 
-[1.0.0]: https://github.com/yann-gamedev/caecilia-security/releases/tag/v1.0.0
+[1.0.0-beta]: https://github.com/yann-gamedev/caecilia-security/releases/tag/v1.0.0-beta

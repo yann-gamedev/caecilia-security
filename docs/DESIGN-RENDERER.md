@@ -60,13 +60,14 @@ no invented risk rating or AI executive rewrite. Larger prose stays in AI sectio
 
 ## Verdict semantics
 
-Current Test submission verdict is a **submitter_assertion**. Report shows the
-recorded verdict/source/executed_by_cli value separately from effective verification
-status **needs_validation**. Even a recorded `confirmed` does not prove PoC execution,
-exploitability, or patch efficacy. No trusted sandbox-result ingestion exists yet.
+Current Test verdict is a **submitter_assertion** (or **mock_assertion**). Report
+shows run_mode, submitted verdict/source/executed_by_cli separately from verification.
+`submit-runtime` supports [paired analyst logs](DESIGN-RUNTIME.md). Renderer rechecks
+archived log hashes, schema, PoC/patch identities and differential before displaying
+`verified`; cached ledger status alone is never sufficient. Mock/legacy runs stay
+`needs_validation`. This is not cryptographic attestation: log authenticity and patch
+application remain analyst responsibilities. A plain AI `confirmed` proves nothing.
 `improve_complete` and Analyze-only reports explicitly show Test not submitted.
-Future trusted sandbox evidence needs a versioned ingestion contract before renderer
-can derive a verified verdict. Never reinterpret a model's prose as runtime evidence.
 
 ## Trust boundaries and disclosure
 

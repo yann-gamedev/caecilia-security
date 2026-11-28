@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from core.workflow import RunLedger, contained, read_json, utc_now
+from core.runtime import _log, evaluate
 from tools.base import Artifacts, Envelope, Finding, normalize_target_id
 
 
@@ -95,15 +96,27 @@ def generate(workspace, target_id, run_id):
         if len(phases) >= 3 and analysis is None:
             raise ValueError("Improve analysis report is missing")
         test = phases[3] if len(phases) == 4 else None
+        runtime = run.get("runtime_submissions", [])
+        status = "needs_validation"
+        if runtime:
+            latest = runtime[-1]
+            if set(latest["artifacts"]) != {"original", "patched"} or test is None:
+                raise ValueError("invalid runtime artifact roles")
+            logs = {}
+            for variant, artifact in latest["artifacts"].items():
+                text = submission(ledger.workspace, target_id, artifact)
+                logs[variant] = _log(text.encode("utf-8"), variant, target_id, run_id)
+                sources.append(f"{target_id}/{artifact['ref']} (SHA-256 {artifact['sha256']})")
+            _, _, _, status = evaluate(ledger, logs["original"], logs["patched"])
         metrics_count = sum(len(v["metrics"]) for _, v in audits)
         hits = sum(v["metrics"].get("hits_total", 0) for _, v in audits)
         lines = [f"# Executive Security Report — {cell(target_id)}", "",
                  f"Generated (UTC): {utc_now()}", f"Run: {cell(run_id)}",
-                 f"Run state: {cell(run['state'])}", "",
+                 f"Run state: {cell(run['state'])}", f"Run mode: {cell(run.get('run_mode', 'legacy_unknown'))}", "",
                  "## Executive Summary", "",
                  f"- Artifacts inventoried: {len(triage)}.",
                  f"- Phase 2 metric entries: {metrics_count}; scanner candidate hits: {cell(hits)}.",
-                 "- Verification: **needs_validation**. No trusted sandbox-result ingestion exists yet.",
+                 f"- Verification: **{status}** (analyst differential logs required; not attested execution).",
                  "- Scanner candidates and AI claims are not independently verified vulnerabilities.", "",
                  "## 1. Target Identity", "",
                  "Directory/engagement identity is the target ID; hashes below identify individual files, not the directory.", "",
@@ -132,12 +145,13 @@ def generate(workspace, target_id, run_id):
                   "to prevent embedded HTML, external images or links from activating.", "",
                   literal(analysis, "markdown") if analysis is not None else "Not submitted (Improve phase absent).",
                   "", "## 4. PoC / Verification Status", "",
-                  "- Effective verification status: **needs_validation**."]
+                  f"- Effective verification status: **{status}**.",
+                  "- Runtime evidence source: analyst-submitted logs, not cryptographic attestation."]
         if test:
             lines += [f"- Submitted verdict: {cell(test.get('verdict', 'Not recorded'))}.",
                       f"- Verdict source: {cell(test.get('verdict_source', 'unknown'))}.",
                       f"- Executed by CLI (recorded): {cell(test.get('executed_by_cli', 'unknown'))}.",
-                      "- No trusted sandbox result was ingested. A submitted confirmed/disproved verdict "
+                      "- A submitted confirmed/disproved/mock verdict "
                       "is not proof of execution, exploitability, or patch efficacy."]
         else:
             lines += ["- Test phase not submitted; no PoC verdict available."]

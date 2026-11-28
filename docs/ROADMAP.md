@@ -105,8 +105,9 @@ saja), bind read-only, non-root, resource cap, timeout 20 s + watchdog host 30 s
 Tidak ada `docker run` otomatis, perubahan ledger/verdict, atau eksekusi PoC/patch.
 Analis melaporkan validasi Linux berhasil menahan fork bomb dan menjalankan PoC
 buffer overflow secara terisolasi (2026-11-28). M5 foundation **Completed** berdasarkan
-validasi analis; log runtime tidak diimpor ke ledger. Otomasi patch/result ingestion
-tetap pekerjaan lanjutan, bukan klaim validasi patch.
+validasi analis; log runtime tidak diimpor ke ledger. Otomasi patch tetap pekerjaan lanjutan. Ingest log diferensial kini tersedia melalui
+`submit-runtime`; status `verified` berarti kontrak log analis terpenuhi, bukan
+attestation eksekusi. Lihat [DESIGN-RUNTIME.md](DESIGN-RUNTIME.md).
 
 ### M6 — Completed (Markdown): Report renderer (`core/report.py`)
 

@@ -42,9 +42,11 @@ locally. Never paste the key into an issue or commit. Default gateway/model:
 `https://api.tokenflow.id/v1`, `deepseek-v4.1-flash-1017-mod`; editable via
 `CAECILIA_API_BASE` / `CAECILIA_API_MODEL` in `.env` or process environment.
 
-**Live mode sends unredacted source to your configured provider and may incur API
-charges. Use it only with the code owner's permission.** Add `--live` only after
-reviewing the selected input and provider. Tests never need API credentials.
+**Live mode sends source to your configured provider and may incur API charges.
+Use it only with the code owner's permission.** Both `--live --allow-source-upload`
+are required; missing consent fails before run creation. Detected secret/credential
+lines are masked in memory, but redaction is best-effort and may miss sensitive data.
+Review selected input and provider before opting in. Tests never need API credentials.
 See [agent loop design](docs/DESIGN-AGENT-LOOP.md).
 
 ### Sandbox setup and manual launch

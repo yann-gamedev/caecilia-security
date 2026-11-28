@@ -1,10 +1,13 @@
 """M5 preparation and runner logic only; no container, PoC or target execution."""
+import copy
 import hashlib
+import io
 import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from core.sandbox import prepare
@@ -48,7 +51,7 @@ class SandboxTests(unittest.TestCase):
                             "--memory 128m", "--cap-drop ALL", "--pull=never", "--log-driver none",
                             "--security-opt no-new-privileges=true", "readonly,bind-recursive=disabled",
                             "sleep 30", "rm --force", "-i PATH=/usr/bin:/bin", "ulimit -f 64",
-                            "collected_output_bytes=", "mode=1777", 'dd if="$OUT"'):
+                            "collected_output_bytes=", "mode=1777", 'dd if="$OUT"', '"$@" >/dev/null'):
                 self.assertIn(control, script)
             # Container exists before the watchdog is armed, so a slow start is still killed.
             self.assertLess(script.index("docker create"), script.index("sleep 30"))
@@ -87,6 +90,130 @@ class SandboxTests(unittest.TestCase):
                 return  # Windows without symlink permission; gate still tested
             with self.assertRaisesRegex(ValueError, "symlink"):
                 prepare(workspace, "fixture", "r1", inputs, IMAGE)
+
+    def runtime_context(self):
+        return {"schema": "caecilia.runtime/1", "target_id": "fixture", "run_id": "r1",
+                "variant": "original", "target_sha256": "a" * 64, "poc_sha256": "b" * 64,
+                "patch_sha256": "c" * 64, "test_case_id": "overflow-1",
+                "expected": {"signal": "SIGSEGV"}}
+
+    def wrapper_main(self, args, result):
+        with mock.patch.object(run_poc.sys, "argv", ["run_poc.py", *args]), \
+                mock.patch.object(run_poc, "observe", return_value=result) as observe, \
+                mock.patch.object(run_poc, "verify_poc"), \
+                mock.patch.object(run_poc.sys, "stdout", new_callable=io.StringIO) as stdout:
+            rc = run_poc.main()
+        return rc, json.loads(stdout.getvalue()), observe
+
+    def test_runtime_context_poc_digest_is_checked(self):
+        import hashlib
+        with mock.patch.object(run_poc.Path, "is_file", return_value=True), \
+                mock.patch.object(run_poc.Path, "stat", return_value=SimpleNamespace(st_size=3)), \
+                mock.patch.object(run_poc.Path, "open", mock.mock_open(read_data=b"poc")):
+            run_poc.verify_poc({"poc_sha256": hashlib.sha256(b"poc").hexdigest()})
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                run_poc.verify_poc({"poc_sha256": "a" * 64})
+
+    def test_wrapper_default_output_and_poc_flags_unchanged(self):
+        result = {"schema": "caecilia.sandbox-observation/1", "outcome": "exit",
+                  "exit_code": 0, "signal": None, "output": "unchanged",
+                  "elapsed_seconds": 1.0, "verdict": "needs_validation"}
+        flags = ["--help", "--timeout", "7", "--", "--runtime-context", "poc-argument"]
+        rc, output, observe = self.wrapper_main(flags, result)
+        self.assertEqual(rc, 0)
+        self.assertEqual(output, result)
+        observe.assert_called_once_with(["/usr/bin/python3", "-I", "-B", "/poc/poc.py", *flags])
+
+    def test_wrapper_emits_strict_runtime_log_from_context(self):
+        from core.runtime import FIELDS, _log
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            path = root / "context.json"
+            for outcome, code, sig, expected_code in (("exit", 0, None, 0),
+                    ("signal", None, 11, 139), ("signal", None, 6, 134),
+                    ("timeout", None, 9, 124), ("output_limit", None, 9, 125)):
+                with self.subTest(outcome=outcome, signal=sig):
+                    context = self.runtime_context()
+                    path.write_text(json.dumps(context))
+                    result = {"outcome": outcome, "exit_code": code, "signal": sig,
+                              "output": "must not leak", "elapsed_seconds": 1.0}
+                    # Entrypoint runs on Linux; Windows assigns different signal numbers.
+                    signal_names = {6: "SIGABRT", 9: "SIGKILL", 11: "SIGSEGV"}
+                    with mock.patch.object(run_poc, "INPUT_ROOT", root), \
+                            mock.patch.object(run_poc.signal, "Signals",
+                                side_effect=lambda number: SimpleNamespace(name=signal_names[number])):
+                        rc, output, observe = self.wrapper_main(
+                            ["--runtime-context", str(path), "--", "--poc-flag", "value"], result)
+                    self.assertEqual(rc, expected_code)
+                    self.assertEqual(set(output), FIELDS)
+                    self.assertEqual({k: v for k, v in output.items() if k != "observation"}, context)
+                    self.assertEqual(output["observation"]["completed"], outcome in ("exit", "signal"))
+                    if outcome == "output_limit":
+                        self.assertEqual(output["observation"]["outcome"], "infrastructure_error")
+                    _log(json.dumps(output).encode(), "original", "fixture", "r1")
+                    observe.assert_called_once_with(["/usr/bin/python3", "-I", "-B", "/poc/poc.py",
+                                                     "--poc-flag", "value"])
+
+    def test_wrapper_context_validation_fails_closed_before_observe(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            path = root / "context.json"
+            context = self.runtime_context()
+            bad = [b"bad", b"[]", b"[" * 2000, b"x" * (65536 + 1), b"\xff",
+                   b'{"schema": 1, "schema": 2}']
+            for key, value in (("extra", True), ("observation", {}), ("schema", "wrong"),
+                    ("variant", "wrong"), ("target_id", "../bad"), ("run_id", 1),
+                    ("test_case_id", ""), ("poc_sha256", "bad"), ("patch_sha256", True),
+                    ("expected", {"signal": "SIGKILL"}), ("expected", {"exploit_exit_code": True}),
+                    ("expected", {"exploit_exit_code": 2}), ("expected", {"exploit_exit_code": 64}),
+                    ("expected", {"exploit_exit_code": 124}),
+                    ("expected", {"exploit_exit_code": float("nan")})):
+                bad.append(json.dumps({**copy.deepcopy(context), key: value}).encode())
+            for raw in bad:
+                with self.subTest(raw=raw[:40]):
+                    path.write_bytes(raw)
+                    with mock.patch.object(run_poc, "INPUT_ROOT", root):
+                        rc, output, observe = self.wrapper_main(["--runtime-context", str(path)], {})
+                    self.assertEqual(rc, 125)
+                    self.assertEqual(output["outcome"], "runner_error")
+                    observe.assert_not_called()
+            for filename in (str(root), str(root.parent / "outside.json"), "relative.json"):
+                with mock.patch.object(run_poc, "INPUT_ROOT", root):
+                    rc, output, observe = self.wrapper_main(["--runtime-context", filename], {})
+                self.assertEqual(rc, 125)
+                observe.assert_not_called()
+            rc, output, observe = self.wrapper_main(["--runtime-context"], {})
+            self.assertEqual(rc, 125)
+            self.assertEqual(output["outcome"], "runner_error")
+            observe.assert_not_called()
+
+    def test_wrapper_setup_failure_keeps_runner_error(self):
+        with mock.patch.object(run_poc.sys, "argv", ["run_poc.py"]), \
+                mock.patch.object(run_poc, "observe", side_effect=OSError("setup failed")), \
+                mock.patch.object(run_poc.sys, "stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(run_poc.main(), 125)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "outcome": "runner_error", "error": "setup failed", "verdict": "needs_validation"})
+
+    def test_wrapper_context_bound_and_links(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            path = root / "context.json"
+            raw = json.dumps(self.runtime_context()).encode()
+            path.write_bytes(raw + b" " * (65536 - len(raw)))
+            with mock.patch.object(run_poc, "INPUT_ROOT", root):
+                self.assertEqual(run_poc.read_context(str(path)), self.runtime_context())
+                context = self.runtime_context()
+                context["expected"] = {"exploit_exit_code": 42}
+                path.write_text(json.dumps(context))
+                self.assertEqual(run_poc.read_context(str(path)), context)
+                link = root / "link.json"
+                try:
+                    link.symlink_to(path)
+                except OSError:
+                    return
+                with self.assertRaises(ValueError):
+                    run_poc.read_context(str(link))
 
     def test_wrapper_observes_exit_signal_timeout_and_output_cap(self):
         for rc, chunks, timeout, expected in (

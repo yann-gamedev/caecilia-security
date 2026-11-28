@@ -51,7 +51,7 @@ trap 'exit 143' TERM
   --mount "type=bind,src=$POC_FILE,dst=/poc/poc.py,readonly" \\
   --entrypoint /usr/bin/env \\
   {image} -i PATH=/usr/bin:/bin HOME=/scratch TMPDIR=/scratch LANG=C.UTF-8 \\
-  /usr/bin/python3 -I -B /opt/caecilia/run_poc.py "$@"
+  /usr/bin/python3 -I -B /opt/caecilia/run_poc.py "$@" >/dev/null
 # Hard host-side cap on collected output: 64 x 512-byte blocks (~32 KiB).
 # Shares UID 10001 with the PoC, so /proc/1/fd/1 bypasses the in-container cap.
 ulimit -f 64

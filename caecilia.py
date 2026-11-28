@@ -31,6 +31,7 @@ from pathlib import Path
 from tools.base import Artifacts, Envelope, EnvelopeError, Finding, normalize_target_id
 from core.workflow import RunLedger, contained, evidence
 from core.report import generate as generate_report
+from core.runtime import submit as submit_runtime
 
 ROOT = Path(__file__).resolve().parent
 TOOLS_DIR = ROOT / "tools"
@@ -224,7 +225,7 @@ def render_snapshot(target: Path, workspace: Path, target_id: str,
 
 
 def analyze(path: Path, *, workspace: Path, target_id: str | None,
-            timeout: float) -> int:
+            timeout: float, run_mode: str = "live") -> int:
     if not path.exists():
         raise ValueError(f"not found: {path}")
     if path.is_symlink() or not (path.is_file() or path.is_dir()):
@@ -243,7 +244,7 @@ def analyze(path: Path, *, workspace: Path, target_id: str | None,
         raise ValueError("output workspace lies inside scan target; select input/ or another workspace")
     triage_ids = [target_id] if len(artifacts) == 1 else _artifact_ids(target_id, artifacts)
     results = []
-    with RunLedger(workspace, target_id) as ledger:
+    with RunLedger(workspace, target_id, run_mode=run_mode) as ledger:
         run_workspace = ledger.workspace
         print(f"Run: {ledger.run['run_id']}")
         print(f"Ledger: {ledger.path}")
@@ -290,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Run Phase 1 (triage) and Phase 2 (static audit) on a target",
     )
     analyze_parser.add_argument("target", help="File or directory to analyze")
+    analyze_parser.add_argument("--run-mode", choices=("mock", "live"), default="live",
+                                help="Provenance label; live does not imply LLM use or verification")
     analyze_parser.add_argument(
         "--workspace", default=DEFAULT_WORKSPACE,
         help=f"Workspace root (default: {DEFAULT_WORKSPACE})",
@@ -308,6 +311,12 @@ def main(argv: list[str] | None = None) -> int:
     evidence_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     evidence_parser.add_argument("--run", help="Run id; defaults to latest, legacy reports if no ledger")
     evidence_parser.add_argument("--artifact", help="Recorded artifact target id for multi-artifact triage")
+    runtime_parser = subparsers.add_parser("submit-runtime", help="Ingest paired analyst runtime logs; no execution")
+    runtime_parser.add_argument("target_id")
+    runtime_parser.add_argument("--run", required=True)
+    runtime_parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    runtime_parser.add_argument("--original-log", required=True, type=Path)
+    runtime_parser.add_argument("--patched-log", required=True, type=Path)
     report_parser = subparsers.add_parser("generate-report", help="Write a consolidated Markdown report; no execution")
     report_parser.add_argument("target_id")
     report_parser.add_argument("--run", required=True)
@@ -322,9 +331,13 @@ def main(argv: list[str] | None = None) -> int:
             submit_parser.add_argument("--patch", required=True)
         else:
             submit_parser.add_argument("--poc", required=True)
-            submit_parser.add_argument("--verdict", choices=("confirmed", "disproved"), required=True)
+            submit_parser.add_argument("--verdict", choices=("confirmed", "disproved", "mock_confirmed", "mock_disproved"), required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "submit-runtime":
+            print(json.dumps(submit_runtime(Path(args.workspace), args.target_id, args.run,
+                                            args.original_log, args.patched_log), indent=2))
+            return 0
         if args.command == "generate-report":
             print(generate_report(Path(args.workspace), args.target_id, args.run))
             return 0
@@ -347,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             parser.error("--timeout must be finite and positive")
         return analyze(Path(args.target), workspace=Path(args.workspace),
-                       target_id=args.target_id, timeout=args.timeout)
+                       target_id=args.target_id, timeout=args.timeout, run_mode=args.run_mode)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"caecilia: {exc}", file=sys.stderr)
         return 2
